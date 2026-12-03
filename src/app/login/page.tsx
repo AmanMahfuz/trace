@@ -208,7 +208,26 @@ function AuthContent() {
 
       const redirected = await executePendingAnalysisIfPresent();
       if (!redirected) {
+        const {
+          data: { user: currentUser },
+        } = await supabase.auth.getUser();
+
+        if (currentUser) {
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('onboarding_completed')
+            .eq('id', currentUser.id)
+            .single();
+
+          if (isSignUp || profile?.onboarding_completed === false) {
+            router.push('/onboarding');
+            router.refresh();
+            return;
+          }
+        }
+
         router.push('/dashboard');
+        router.refresh();
       }
     } catch (err: unknown) {
       setCustomError(err instanceof Error ? err.message : 'Authentication failed. Please verify your credentials.');

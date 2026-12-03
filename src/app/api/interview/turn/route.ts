@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
 
   const { data: session, error } = await supabase
     .from('interview_sessions')
-    .select('mode, transcript, applications(tailored, jobs(title, company, raw_text))')
+    .select('mode, transcript, applications(tailored, locked_resume_snapshot, company_name, role_title, raw_jd, jobs(title, company, raw_text))')
     .eq('id', sessionId)
     .eq('user_id', user.id)
     .single();
@@ -29,15 +29,19 @@ export async function POST(req: NextRequest) {
 
   const rawApp = session.applications as unknown as {
     tailored?: Record<string, unknown>;
+    locked_resume_snapshot?: Record<string, unknown>;
+    company_name?: string;
+    role_title?: string;
+    raw_jd?: string;
     jobs?:
       | { title?: string; company?: string; raw_text?: string }
       | { title?: string; company?: string; raw_text?: string }[];
   } | null;
   const rawJob = rawApp?.jobs;
   const jobData = Array.isArray(rawJob) ? rawJob[0] : rawJob;
-  const jobTitle = jobData?.title || 'Target Role';
-  const companyName = jobData?.company || 'Hiring Company';
-  const jdText = (jobData?.raw_text || '').slice(0, 3500);
+  const jobTitle = jobData?.title || rawApp?.role_title || 'Target Role';
+  const companyName = jobData?.company || rawApp?.company_name || 'Hiring Company';
+  const jdText = (jobData?.raw_text || rawApp?.raw_jd || '').slice(0, 3500);
   const mode = (session as { mode?: string }).mode || 'full-round';
 
   const updatedTranscript: TranscriptItem[] = [

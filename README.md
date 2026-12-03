@@ -11,6 +11,31 @@ The core differentiator is the **Why-Not Engine**:
 
 ---
 
+## Core Architecture Pipeline
+
+Trace relies on a deterministic, human-in-the-loop state pipeline rather than unverified autonomous generation:
+
+### 1. Ingestion & Canonical Profile Normalization
+- **Input Parsing:** Raw user resumes (PDF/DOCX) and job descriptions (JD text or URLs) are stripped of formatting noise and converted into clean Markdown/text blocks on the server.
+- **Structured Extraction:** The Gemini API parses both documents into strict, versioned JSON schemas (`CandidateProfile` and `JobSpec`) using Structured Outputs validated with Zod. Fields missing from the source resume are explicitly marked `null` rather than inferred, establishing an immutable "source-of-truth" baseline.
+- **Storage:** Canonical profiles, target roles, and application statuses are persisted in Supabase PostgreSQL, isolated per user via `auth.uid()` RLS policies.
+
+### 2. Deterministic ATS Gap & Keyword Scoring
+- **Lexical & Semantic Matching:** Before rewriting anything, the pipeline compares `CandidateProfile` against `JobSpec` across hard skills, required years of experience, and domain keywords.
+- **Gap Classification:** Missing requirements are bucketed into **True Gaps** (skills the user lacks entirely—never fabricated) and **Framing Gaps** (skills the user possesses in their canonical profile but phrased differently than the JD).
+- **Baseline Score:** Computes an initial ATS match score alongside specific, line-level reasoning so the user sees why points were lost before edits occur.
+
+### 3. Truthful Diff-Checked Resume Tailoring
+- **Constrained Rewriting:** Gemini receives only verified bullet points from `CandidateProfile` plus the identified **Framing Gaps**, instructed strictly to re-angle existing metrics and terminology without inventing roles, tools, or outcomes.
+- **Diff Generation & Audit:** The backend runs a structural diff comparing the tailored JSON against the canonical baseline. Any newly introduced entity or claim not grounded in the source profile triggers a flag.
+- **Human-in-the-Loop Approval:** The UI renders side-by-side inline diffs (`accepted` / `rejected` per bullet) in the Next.js workspace, updating the live ATS score only after the user approves the specific changes.
+
+### 4. Kanban State & Context-Aware Mock Interviews
+- **State Machine:** Moving a job card across Kanban columns (`Saved` → `Tailored` → `Applied` → `Interviewing` → `Offer/Rejected`) updates the Supabase state and locks the exact tailored resume snapshot used for that application.
+- **Grounded Voice Mock Interviews:** When a card enters `Interviewing`, the voice session initializes with a system prompt combining the locked resume snapshot, the original `JobSpec`, and the **True Gaps** identified in Stage 2—directing the interviewer agent to probe weak spots and verify claims made on the tailored resume.
+
+---
+
 ## Tech Stack & Design System
 
 - **Framework**: Next.js 16 (App Router), React 19, TypeScript strict mode

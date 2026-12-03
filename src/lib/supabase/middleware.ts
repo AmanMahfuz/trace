@@ -32,7 +32,18 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const protectedPaths = ['/dashboard', '/prep', '/arena', '/report', '/why-not'];
+  const protectedPaths = [
+    '/onboarding',
+    '/dashboard',
+    '/prep',
+    '/arena',
+    '/practice',
+    '/resumes',
+    '/resume',
+    '/settings',
+    '/report',
+    '/why-not',
+  ];
   const isProtectedPath = protectedPaths.some((path) =>
     request.nextUrl.pathname.startsWith(path)
   );
