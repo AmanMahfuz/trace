@@ -17,61 +17,11 @@ import {
   extractJobIntelligence,
   JobExtractionError,
 } from '@/lib/intelligence/job';
-import type { CandidateProfile, JobSpec } from '@/lib/schemas/ingest';
+import { evaluateCandidateJobMatch } from '@/lib/intelligence/matching';
+import type { UserProfile } from '@/lib/eligibility';
+import type { CandidateProfile } from '@/lib/schemas/ingest';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5MB
-
-/**
- * Deterministic ATS skill & keyword overlap score (0–100) + gap split.
- */
-function evaluateAtsAndGaps(profile: CandidateProfile, jobSpec: JobSpec) {
-  const haystack = JSON.stringify(profile).toLowerCase();
-  const explicitSkills = new Set(profile.skills.map((s) => s.toLowerCase().trim()));
-
-  const required = jobSpec.required_skills.map((s) => s.trim()).filter(Boolean);
-  const preferred = jobSpec.preferred_skills.map((s) => s.trim()).filter(Boolean);
-
-  const matchedRequired: string[] = [];
-  const framingGaps: string[] = [];
-  const trueGaps: string[] = [];
-
-  for (const skill of required) {
-    const norm = skill.toLowerCase();
-    if (explicitSkills.has(norm)) {
-      matchedRequired.push(skill);
-    } else if (haystack.includes(norm)) {
-      // Present in project/experience narrative, missing from explicit skills list
-      framingGaps.push(skill);
-    } else {
-      trueGaps.push(skill);
-    }
-  }
-
-  const matchedPreferred = preferred.filter((s) => haystack.includes(s.toLowerCase()));
-
-  if (required.length === 0) {
-    return {
-      score: 82,
-      matchedRequired,
-      framingGaps,
-      trueGaps,
-    };
-  }
-
-  const reqWeight =
-    ((matchedRequired.length + framingGaps.length * 0.65) / required.length) * 85;
-  const prefWeight =
-    preferred.length > 0 ? (matchedPreferred.length / preferred.length) * 15 : 15;
-
-  const score = Math.min(100, Math.max(0, Math.round(reqWeight + prefWeight)));
-
-  return {
-    score,
-    matchedRequired,
-    framingGaps,
-    trueGaps,
-  };
-}
 
 function profileToMarkdown(p: CandidateProfile): string {
   const lines: string[] = [`# ${p.full_name}`];
@@ -147,12 +97,21 @@ export async function POST(req: Request) {
       throw err;
     }
 
-    // 1. Parse Job Description via Job Intelligence Engine
-    const parsedJd = await extractJobIntelligence({
-      jdText: resolvedJdText,
-      userId: user.id,
-      metadataHints: scrapedHints,
-    });
+    // 1. Parse Job Description via Job Intelligence Engine & fetch user baseline
+    const [parsedJd, { data: baselineRow }] = await Promise.all([
+      extractJobIntelligence({
+        jdText: resolvedJdText,
+        userId: user.id,
+        metadataHints: scrapedHints,
+      }),
+      supabase
+        .from('profiles')
+        .select('grad_year, branch, aggregate_pct, active_backlogs, track')
+        .eq('id', user.id)
+        .maybeSingle(),
+    ]);
+
+    const userBaseline = (baselineRow as UserProfile | null) ?? null;
 
     // 2. Resolve Canonical Profile (uploaded file OR saved canonical profile)
     let activeProfile: {
@@ -239,15 +198,19 @@ export async function POST(req: Request) {
           raw_markdown: chosen.raw_markdown,
         };
       } else {
-        // Rank all saved resumes by deterministic ATS overlap against parsedJd
+        // Rank all saved resumes by deterministic Matching Intelligence against parsedJd
         const ranked = savedProfiles
           .map((p) => {
             const parsed = normalizeAndValidateCandidateProfile(p.parsed_json);
-            const evaluation = evaluateAtsAndGaps(parsed, parsedJd);
+            const evaluation = evaluateCandidateJobMatch({
+              profile: parsed,
+              jobSpec: parsedJd,
+              userBaseline,
+            });
             return {
               row: p,
               parsed,
-              score: evaluation.score,
+              score: evaluation.overall_score ?? -1,
             };
           })
           .sort(
@@ -266,7 +229,11 @@ export async function POST(req: Request) {
     }
 
     // 3. Score winning profile against JD & create Application row
-    const atsEval = evaluateAtsAndGaps(activeProfile.parsed_json, parsedJd);
+    const matchAnalysis = evaluateCandidateJobMatch({
+      profile: activeProfile.parsed_json,
+      jobSpec: parsedJd,
+      userBaseline,
+    });
 
     const { data: application, error: appErr } = await supabase
       .from('applications')
@@ -278,12 +245,8 @@ export async function POST(req: Request) {
         job_url: resolvedJobUrl,
         raw_jd: resolvedJdText,
         parsed_jd_json: parsedJd,
-        baseline_ats_score: atsEval.score,
-        gap_analysis_json: {
-          matched_required: atsEval.matchedRequired,
-          framing_gaps: atsEval.framingGaps,
-          true_gaps: atsEval.trueGaps,
-        },
+        baseline_ats_score: matchAnalysis.overall_score,
+        gap_analysis_json: matchAnalysis,
       })
       .select('id')
       .single();
@@ -304,9 +267,9 @@ export async function POST(req: Request) {
         parsed_json: activeProfile.parsed_json as unknown as Record<string, unknown>,
       },
       parsedJd: parsedJd as unknown as Record<string, unknown>,
-      baselineAtsScore: atsEval.score,
-      framingGaps: atsEval.framingGaps,
-      trueGaps: atsEval.trueGaps,
+      baselineAtsScore: matchAnalysis.overall_score ?? 0,
+      framingGaps: matchAnalysis.framing_gaps,
+      trueGaps: matchAnalysis.true_gaps,
     });
 
     return NextResponse.json({
@@ -314,9 +277,9 @@ export async function POST(req: Request) {
       pipelineRunId: pipelineResult.pipelineRunId,
       selectedResumeId: activeProfile.id,
       selectedResumeTitle: activeProfile.title,
-      baselineAtsScore: atsEval.score,
+      baselineAtsScore: matchAnalysis.overall_score,
       autoTailored: pipelineResult.autoTailored,
-      readyForDirectPdfExport: atsEval.score >= 80,
+      readyForDirectPdfExport: (matchAnalysis.overall_score ?? 0) >= 80,
     });
   } catch (err: unknown) {
     if (err instanceof CandidateExtractionError) {

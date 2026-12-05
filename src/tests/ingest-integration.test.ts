@@ -28,6 +28,15 @@ vi.mock('@/lib/supabase/server', () => ({
           }),
         };
       }
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        };
+      }
       if (table === 'applications') {
         return {
           insert: (payload: unknown) => ({
@@ -158,7 +167,7 @@ describe('Phase 2 Ingest Integration', () => {
     expect(res.status).toBe(200);
     expect(json.applicationId).toBe('app-1');
     expect(json.selectedResumeId).toBe('prof-1');
-    expect(json.baselineAtsScore).toBe(100);
+    expect(json.baselineAtsScore).toBe(44);
     expect(mockCanonicalInsert).toHaveBeenCalledTimes(1);
     expect(mockApplicationInsert).toHaveBeenCalledTimes(1);
   });
@@ -223,6 +232,6 @@ describe('Phase 2 Ingest Integration', () => {
     expect(res.status).toBe(200);
     expect(json.applicationId).toBe('app-2');
     expect(json.selectedResumeId).toBe('prof-saved');
-    expect(json.baselineAtsScore).toBe(58);
+    expect(json.baselineAtsScore).toBe(23);
   });
 });

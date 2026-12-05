@@ -49,6 +49,47 @@ interface GapAnalysisJson {
   matched_required?: string[];
   framing_gaps?: string[];
   true_gaps?: string[];
+  overall_score?: number | null;
+  score_band?: 'strong' | 'fair' | 'weak' | 'insufficient_data';
+  dimensions?: {
+    skill_demonstration: { score: number | null; weight: number; summary: string };
+    experience_relevance: { score: number | null; weight: number; summary: string };
+    qualification_fit: { score: number | null; weight: number; summary: string };
+    preferred_alignment: { score: number | null; weight: number; summary: string };
+  };
+  eligibility?: {
+    overall: 'eligible' | 'ineligible' | 'unknown';
+    conditions: Array<{
+      condition: string;
+      status: 'eligible' | 'ineligible' | 'unknown';
+      jd_requirement: string | null;
+      candidate_value: string | null;
+      reason: string;
+    }>;
+  };
+  skill_matches?: Array<{
+    skill: string;
+    requirement_type: 'required' | 'preferred';
+    match_strength: 'demonstrated' | 'explicit_only' | 'inferred' | 'missing';
+    candidate_evidence: string | null;
+    jd_evidence: string | null;
+  }>;
+  gaps?: {
+    missing_required: string[];
+    missing_preferred: string[];
+    weak_evidence_skills: string[];
+    missing_qualifications: string[];
+    experience_gaps: string[];
+    unverified_eligibility: string[];
+  };
+  preparation_priorities?: Array<{
+    priority: 'high' | 'medium' | 'low';
+    category: 'eligibility' | 'tailoring' | 'skill_gap' | 'proof_defense';
+    title: string;
+    action: string;
+    evidence_basis: string;
+  }>;
+  confidence?: 'high' | 'medium' | 'low';
 }
 
 interface CanonicalProfileJson {
@@ -660,9 +701,112 @@ export default function PrepPage() {
                   </div>
                 ) : (
                   <div className="p-4 rounded border border-border-subtle bg-surface-sunken text-small text-content-secondary">
-                    Baseline ATS score is not available yet for this application.
+                    {gapAnalysis?.score_band === 'insufficient_data'
+                      ? 'Insufficient job requirements extracted to compute a match score.'
+                      : 'Match score is not available yet for this application.'}
                   </div>
                 )}
+
+                {/* Phase 3: Score Dimension Breakdown */}
+                {gapAnalysis?.dimensions && (
+                  <div className="space-y-2.5 pt-2">
+                    <span className="font-mono text-eyebrow uppercase tracking-wider text-content-tertiary font-semibold block">
+                      MATCH DIMENSIONS
+                    </span>
+                    <div className="space-y-2">
+                      {(
+                        [
+                          ['Skill Demonstration (45%)', gapAnalysis.dimensions.skill_demonstration],
+                          ['Experience Relevance (30%)', gapAnalysis.dimensions.experience_relevance],
+                          ['Qualification Fit (15%)', gapAnalysis.dimensions.qualification_fit],
+                          ['Preferred Alignment (10%)', gapAnalysis.dimensions.preferred_alignment],
+                        ] as const
+                      ).map(([label, dim]) => (
+                        <div key={label} className="p-2.5 rounded border border-border-subtle bg-surface-raised space-y-1">
+                          <div className="flex items-center justify-between font-mono text-eyebrow">
+                            <span className="text-content-primary font-medium">{label}</span>
+                            <span className="font-semibold text-content-primary">
+                              {dim.score !== null ? `${dim.score}%` : 'N/A'}
+                            </span>
+                          </div>
+                          <p className="font-sans text-eyebrow text-content-tertiary">{dim.summary}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Phase 3: Eligibility Summary */}
+                {gapAnalysis?.eligibility && (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-eyebrow uppercase tracking-wider text-content-tertiary font-semibold">
+                        MATCHING ELIGIBILITY
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-eyebrow uppercase border ${
+                          gapAnalysis.eligibility.overall === 'eligible'
+                            ? 'bg-status-strong-surface border-status-strong-border text-status-strong-content'
+                            : gapAnalysis.eligibility.overall === 'ineligible'
+                            ? 'bg-status-risk-surface border-status-risk-border text-status-risk-content'
+                            : 'bg-status-caution-surface border-status-caution-border text-status-caution-content'
+                        }`}
+                      >
+                        {gapAnalysis.eligibility.overall}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {gapAnalysis.eligibility.conditions
+                        .filter((c) => c.jd_requirement !== null || c.status === 'ineligible')
+                        .map((cond, idx) => (
+                          <div key={idx} className="text-eyebrow font-sans text-content-secondary flex items-start justify-between gap-2">
+                            <span>{cond.reason}</span>
+                            <span className="font-mono uppercase shrink-0 text-content-tertiary">
+                              {cond.status}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Phase 3: Preparation Priorities */}
+                {gapAnalysis?.preparation_priorities &&
+                  gapAnalysis.preparation_priorities.length > 0 && (
+                    <div className="space-y-2 pt-2">
+                      <span className="font-mono text-eyebrow uppercase tracking-wider text-content-tertiary font-semibold block">
+                        PREPARATION PRIORITIES
+                      </span>
+                      <div className="space-y-2">
+                        {gapAnalysis.preparation_priorities.map((item, idx) => (
+                          <div
+                            key={idx}
+                            className="p-2.5 rounded border border-border-subtle bg-surface-sunken space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-sans text-eyebrow font-semibold text-content-primary">
+                                {item.title}
+                              </span>
+                              <span
+                                className={`font-mono text-eyebrow uppercase ${
+                                  item.priority === 'high'
+                                    ? 'text-status-risk-content'
+                                    : item.priority === 'medium'
+                                    ? 'text-status-caution-content'
+                                    : 'text-content-tertiary'
+                                }`}
+                              >
+                                {item.priority}
+                              </span>
+                            </div>
+                            <p className="font-sans text-eyebrow text-content-secondary">
+                              {item.action}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                 {/* Gap Analysis Breakdown */}
                 <div className="flex flex-col divide-y divide-border-subtle border-t border-b border-border-subtle">
@@ -755,6 +899,71 @@ export default function PrepPage() {
                       </p>
                     )}
                   </div>
+
+                  {/* Phase 3: Weak-Evidence & Missing Preferred Skills */}
+                  {gapAnalysis?.gaps &&
+                    (gapAnalysis.gaps.weak_evidence_skills.length > 0 ||
+                      gapAnalysis.gaps.missing_preferred.length > 0) && (
+                      <div className="py-4 space-y-3">
+                        {gapAnalysis.gaps.weak_evidence_skills.length > 0 && (
+                          <div className="space-y-1.5">
+                            <span className="font-sans text-small text-content-primary font-medium block">
+                              Weak-evidence skills (listed without project/work proof)
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {gapAnalysis.gaps.weak_evidence_skills.map((skill) => (
+                                <span
+                                  key={skill}
+                                  className="px-2 py-0.5 rounded bg-status-caution-surface border border-status-caution-border font-mono text-eyebrow text-status-caution-content"
+                                >
+                                  {skill}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {gapAnalysis.gaps.missing_preferred.length > 0 && (
+                          <div className="space-y-1.5">
+                            <span className="font-sans text-small text-content-primary font-medium block">
+                              Missing preferred skills
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {gapAnalysis.gaps.missing_preferred.map((skill) => (
+                                <span
+                                  key={skill}
+                                  className="px-2 py-0.5 rounded bg-surface-sunken border border-border-subtle font-mono text-eyebrow text-content-secondary"
+                                >
+                                  {skill}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                  {/* Phase 3: Evidence Supporting Skill Matches */}
+                  {gapAnalysis?.skill_matches &&
+                    gapAnalysis.skill_matches.some((m) => m.candidate_evidence) && (
+                      <div className="py-4 space-y-2">
+                        <span className="font-sans text-small text-content-primary font-medium block">
+                          Evidence supporting matches
+                        </span>
+                        <ul className="space-y-1.5">
+                          {gapAnalysis.skill_matches
+                            .filter((m) => m.candidate_evidence)
+                            .slice(0, 6)
+                            .map((m, idx) => (
+                              <li key={idx} className="font-sans text-eyebrow text-content-secondary">
+                                <span className="font-mono font-semibold text-content-primary">
+                                  {m.skill}
+                                </span>{' '}
+                                ({m.match_strength.replace('_', ' ')}): {m.candidate_evidence}
+                              </li>
+                            ))}
+                        </ul>
+                      </div>
+                    )}
 
                   {/* JD Requirements & Ghost Signals */}
                   <div className="py-4 space-y-2">

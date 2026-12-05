@@ -1,0 +1,533 @@
+import { z } from 'zod';
+import { generateJSON } from '@/lib/ai/provider';
+import { containsSkillToken } from '@/lib/intelligence/matching';
+import {
+  PreparationPlanSchema,
+  type CandidateProfile,
+  type InterviewEvaluation,
+  type JobSpec,
+  type MatchAnalysis,
+  type PreparationDrill,
+  type PreparationPlan,
+} from '@/lib/schemas/ingest';
+
+const GeneratedDrillSchema = z.object({
+  title: z.string().min(1),
+  target_skill: z.string().nullable().default(null),
+  target_claim: z.string().nullable().default(null),
+  source_requirement: z.string().min(1),
+  source_candidate_evidence: z.string().nullable().default(null),
+  reason: z.string().min(1),
+  task_description: z.string().min(1),
+  expected_demonstration: z.string().min(1),
+  evaluation_criteria: z.array(z.string().min(1)).min(1),
+});
+
+const GeneratedPlanOutputSchema = z.object({
+  drills: z.array(GeneratedDrillSchema).min(1).max(6),
+});
+
+const GENERIC_FILLER_REGEX =
+  /^(study|learn|read about|review|brush up on|watch tutorials?( on| for)?|practice)\s+[a-z0-9.+_-]+(\s+basics)?\.?$/i;
+
+export function isGenericFillerDrill(drill: {
+  task_description: string;
+  expected_demonstration: string;
+}): boolean {
+  const task = drill.task_description.trim();
+  const demo = drill.expected_demonstration.trim();
+  if (GENERIC_FILLER_REGEX.test(task)) return true;
+  if (task.length < 20 || demo.length < 15) return true;
+  return false;
+}
+
+export function computeOverallProgress(
+  drills: PreparationDrill[]
+): PreparationPlan['overall_progress'] {
+  return {
+    total_drills: drills.length,
+    practiced_count: drills.filter((d) => d.practice_status === 'practiced').length,
+    submitted_count: drills.filter((d) => d.practice_status === 'submitted').length,
+    demonstrated_count: drills.filter((d) => d.competency_status === 'demonstrated').length,
+    needs_work_count: drills.filter((d) => d.competency_status === 'needs_work').length,
+    untested_count: drills.filter((d) => d.competency_status === 'untested').length,
+    needs_reassessment_count: drills.filter(
+      (d) => d.competency_status === 'needs_reassessment'
+    ).length,
+  };
+}
+
+/**
+ * Updates candidate practice state for a drill.
+ * Practice completion can NEVER directly set competency_status to 'demonstrated'.
+ */
+export function recordDrillPractice(
+  plan: PreparationPlan,
+  drillId: string,
+  update: {
+    practice_status: 'practiced' | 'submitted';
+    user_attempt_note?: string | null;
+    artifact_url?: string | null;
+  }
+): PreparationPlan {
+  const updatedDrills = plan.drills.map((drill) => {
+    if (drill.id !== drillId) return drill;
+    return {
+      ...drill,
+      practice_status: update.practice_status,
+      user_attempt_note:
+        update.user_attempt_note !== undefined
+          ? update.user_attempt_note
+          : drill.user_attempt_note,
+      artifact_url:
+        update.artifact_url !== undefined ? update.artifact_url : drill.artifact_url,
+      competency_status: drill.competency_status,
+    };
+  });
+
+  return PreparationPlanSchema.parse({
+    ...plan,
+    drills: updatedDrills,
+    overall_progress: computeOverallProgress(updatedDrills),
+  });
+}
+
+function buildProfileEvidenceCorpus(profile: CandidateProfile): string {
+  return [
+    profile.summary ?? '',
+    ...profile.skills,
+    ...profile.explicit_skills,
+    ...profile.demonstrated_skills.flatMap((d) => [d.skill, d.evidence_source]),
+    ...profile.experience.flatMap((e) => [
+      e.role,
+      e.company,
+      ...e.bullets,
+      ...e.responsibilities,
+      ...e.accomplishments,
+      ...e.technologies,
+    ]),
+    ...profile.projects.flatMap((p) => [
+      p.name,
+      p.evidence_summary ?? '',
+      ...p.tech,
+      ...p.bullets,
+    ]),
+    ...profile.education.flatMap((ed) => [ed.degree, ed.institution, ed.branch ?? '']),
+    ...profile.certifications,
+    ...profile.achievements,
+  ]
+    .join(' ')
+    .toLowerCase();
+}
+
+function sanitizeCandidateEvidence(
+  evidence: string | null,
+  profileCorpus: string
+): string | null {
+  if (!evidence || !evidence.trim()) return null;
+  const words = evidence
+    .toLowerCase()
+    .split(/[^a-z0-9+.#]+/)
+    .filter((w) => w.length >= 3);
+  if (words.length === 0) return null;
+  const hasMatch = words.some((w) => containsSkillToken(profileCorpus, w));
+  return hasMatch ? evidence.trim() : null;
+}
+
+const PREPARATION_SYSTEM_PROMPT = `
+You are Trace's Preparation Intelligence Engine.
+Your goal is to design 5–6 concrete, job-grounded demonstration drills — NOT generic study plans.
+Trace measures how well a candidate can DEMONSTRATE what they have learned, not how much they have studied.
+
+STRICT RULES:
+1. Prioritize in order:
+   (a) Missing required skills (true_gaps / missing_required)
+   (b) Weak-evidence skills (listed on resume without project/work proof)
+   (c) Important demonstrated claims from the candidate's projects/experience that need strong interview defense
+   (d) Exposed weaknesses and actionable drills from any previous interview evaluation
+2. Every drill MUST cite its exact 'source_requirement' from the JD (or evaluation weakness) and 'source_candidate_evidence' ONLY if present in <candidate_profile>.
+3. NEVER invent candidate projects, employers, metrics, skills, or achievements. If the candidate has no evidence for a skill, set source_candidate_evidence to null.
+4. NEVER produce generic tasks like "Study Python", "Learn databases", or "Review TypeScript".
+5. Every drill MUST require an observable demonstration: an architecture explanation, coding exercise, debugging walkthrough, schema/API design decision, or verifiable artifact.
+6. Provide 2–4 concrete, testable 'evaluation_criteria' per drill.
+`.trim();
+
+export async function generatePreparationPlan(params: {
+  applicationId: string;
+  profile: CandidateProfile;
+  jobSpec: JobSpec;
+  matchAnalysis: MatchAnalysis;
+  previousPlan?: PreparationPlan | null;
+  latestEvaluation?: InterviewEvaluation | null;
+  userId?: string;
+}): Promise<PreparationPlan> {
+  const {
+    applicationId,
+    profile,
+    jobSpec,
+    matchAnalysis,
+    previousPlan,
+    latestEvaluation,
+    userId,
+  } = params;
+
+  const now = new Date().toISOString();
+  const hasInsufficientData =
+    matchAnalysis.score_band === 'insufficient_data' ||
+    (jobSpec.required_skills.length === 0 &&
+      jobSpec.responsibilities.length === 0 &&
+      jobSpec.required_qualifications.length === 0);
+
+  if (hasInsufficientData) {
+    return PreparationPlanSchema.parse({
+      version: 1,
+      application_id: applicationId,
+      generated_at: now,
+      source_requirements: [],
+      drills: [],
+      overall_progress: computeOverallProgress([]),
+      status_note:
+        'Insufficient job requirements or matching data to generate grounded preparation drills.',
+    });
+  }
+
+  const sourceRequirements = Array.from(
+    new Set([
+      ...jobSpec.required_skills,
+      ...jobSpec.responsibilities.slice(0, 4),
+      ...jobSpec.required_qualifications.slice(0, 3),
+    ])
+  );
+
+  const promptPayload = {
+    role_title: jobSpec.role_title,
+    company_name: jobSpec.company_name,
+    job_requirements: {
+      required_skills: jobSpec.required_skills,
+      preferred_skills: jobSpec.preferred_skills,
+      responsibilities: jobSpec.responsibilities,
+      required_qualifications: jobSpec.required_qualifications,
+    },
+    match_gaps: {
+      missing_required: matchAnalysis.gaps.missing_required,
+      weak_evidence_skills: matchAnalysis.gaps.weak_evidence_skills,
+      demonstrated_matches: matchAnalysis.matched_required,
+      preparation_priorities: matchAnalysis.preparation_priorities,
+    },
+    candidate_profile: {
+      skills: profile.skills,
+      demonstrated_skills: profile.demonstrated_skills,
+      explicit_skills: profile.explicit_skills,
+      experience: profile.experience.map((e) => ({
+        role: e.role,
+        company: e.company,
+        bullets: e.bullets,
+      })),
+      projects: profile.projects.map((p) => ({
+        name: p.name,
+        tech: p.tech,
+        bullets: p.bullets,
+      })),
+    },
+    previous_interview_evaluation: latestEvaluation ?? null,
+  };
+
+  const generated = await generateJSON({
+    tier: 'mid',
+    userId,
+    task: 'preparation_plan',
+    schema: GeneratedPlanOutputSchema,
+    system: PREPARATION_SYSTEM_PROMPT,
+    prompt: `<preparation_context>\n${JSON.stringify(promptPayload)}\n</preparation_context>`,
+    temperature: 0.2,
+  });
+
+  const profileCorpus = buildProfileEvidenceCorpus(profile);
+  const filtered = generated.drills
+    .filter((d) => !isGenericFillerDrill(d))
+    .slice(0, 6);
+
+  if (filtered.length === 0) {
+    throw new Error('Preparation model produced only generic or invalid drills.');
+  }
+
+  const previousByKey = new Map<string, PreparationDrill>();
+  if (previousPlan) {
+    for (const prev of previousPlan.drills) {
+      const key = (prev.target_skill ?? prev.target_claim ?? prev.title).toLowerCase();
+      previousByKey.set(key, prev);
+    }
+  }
+
+  const drills: PreparationDrill[] = filtered.map((d, idx) => {
+    const key = (d.target_skill ?? d.target_claim ?? d.title).toLowerCase();
+    const existing = previousByKey.get(key);
+    const verifiedEvidence = sanitizeCandidateEvidence(
+      d.source_candidate_evidence,
+      profileCorpus
+    );
+
+    return {
+      id: existing?.id ?? `drill-${idx + 1}-${(d.target_skill ?? 'core').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      title: d.title.trim(),
+      target_skill: d.target_skill?.trim() || null,
+      target_claim: d.target_claim?.trim() || null,
+      source_requirement: d.source_requirement.trim(),
+      source_candidate_evidence: verifiedEvidence,
+      reason: d.reason.trim(),
+      task_description: d.task_description.trim(),
+      expected_demonstration: d.expected_demonstration.trim(),
+      evaluation_criteria: d.evaluation_criteria.map((c) => c.trim()).filter(Boolean),
+      practice_status: existing?.practice_status ?? 'not_started',
+      competency_status: existing?.competency_status ?? 'untested',
+      user_attempt_note: existing?.user_attempt_note ?? null,
+      artifact_url: existing?.artifact_url ?? null,
+      verified_by_session_id: existing?.verified_by_session_id ?? null,
+      evidence_summary: existing?.evidence_summary ?? null,
+      last_evaluated_at: existing?.last_evaluated_at ?? null,
+    };
+  });
+
+  return PreparationPlanSchema.parse({
+    version: 1,
+    application_id: applicationId,
+    generated_at: now,
+    source_requirements: sourceRequirements,
+    drills,
+    overall_progress: computeOverallProgress(drills),
+    status_note: null,
+  });
+}
+
+function getDrillMatchTokens(drill: PreparationDrill): string[] {
+  const tokens: string[] = [];
+  if (drill.target_skill) tokens.push(drill.target_skill);
+  if (drill.target_claim) {
+    const claimWords = drill.target_claim
+      .split(/[^a-zA-Z0-9+.#]+/)
+      .filter((w) => w.length >= 4);
+    tokens.push(...claimWords);
+  }
+  return Array.from(new Set(tokens));
+}
+
+function findMatchingEvidence(
+  texts: string[],
+  drill: PreparationDrill
+): string | null {
+  const skill = drill.target_skill;
+  if (skill) {
+    for (const text of texts) {
+      if (containsSkillToken(text, skill)) {
+        return text;
+      }
+    }
+  }
+
+  // Fallback to multi-token match on target_claim (require >= 2 meaningful tokens to avoid ambiguity)
+  if (drill.target_claim) {
+    const claimWords = drill.target_claim
+      .split(/[^a-zA-Z0-9+.#]+/)
+      .filter((w) => w.length >= 4);
+    if (claimWords.length >= 2) {
+      for (const text of texts) {
+        const hits = claimWords.filter((w) => containsSkillToken(text, w)).length;
+        if (hits >= 2) return text;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Pure deterministic reconciliation between a PreparationPlan and an InterviewEvaluation.
+ * High overall_score alone NEVER demonstrates drills; each drill requires skill/claim-specific evidence.
+ */
+export function reconcilePrepWithEvaluation(params: {
+  plan: PreparationPlan;
+  evaluation: InterviewEvaluation;
+  sessionId: string;
+  evaluatedAt?: string;
+}): PreparationPlan {
+  const { plan, evaluation, sessionId, evaluatedAt = new Date().toISOString() } = params;
+
+  const weaknessTexts = [
+    ...evaluation.exposed_weaknesses,
+    ...evaluation.actionable_drills.map((d) => `${d.question_asked}: ${d.critique}`),
+  ];
+  const strengthTexts = evaluation.verified_strengths;
+
+  const updatedDrills: PreparationDrill[] = plan.drills.map((drill) => {
+    const weaknessHit = findMatchingEvidence(weaknessTexts, drill);
+    if (weaknessHit) {
+      return {
+        ...drill,
+        competency_status: 'needs_work',
+        verified_by_session_id: sessionId,
+        evidence_summary: weaknessHit,
+        last_evaluated_at: evaluatedAt,
+      };
+    }
+
+    const strengthHit = findMatchingEvidence(strengthTexts, drill);
+    if (strengthHit) {
+      return {
+        ...drill,
+        competency_status: 'demonstrated',
+        verified_by_session_id: sessionId,
+        evidence_summary: strengthHit,
+        last_evaluated_at: evaluatedAt,
+      };
+    }
+
+    // Ambiguous or absent evidence: preserve existing competency_status and history
+    return drill;
+  });
+
+  return PreparationPlanSchema.parse({
+    ...plan,
+    drills: updatedDrills,
+    overall_progress: computeOverallProgress(updatedDrills),
+  });
+}
+
+/**
+ * Preserves existing drill IDs, practice records, and verification history while
+ * updating affected drills and appending new drills for newly exposed weaknesses.
+ */
+export function adaptPreparationPlan(params: {
+  previousPlan: PreparationPlan;
+  evaluation: InterviewEvaluation;
+  sessionId: string;
+  evaluatedAt?: string;
+}): PreparationPlan {
+  const { previousPlan, evaluation, sessionId, evaluatedAt = new Date().toISOString() } = params;
+
+  const reconciled = reconcilePrepWithEvaluation({
+    plan: previousPlan,
+    evaluation,
+    sessionId,
+    evaluatedAt,
+  });
+
+  const existingTokens = reconciled.drills.flatMap(getDrillMatchTokens);
+  const newDrills: PreparationDrill[] = [...reconciled.drills];
+
+  for (let i = 0; i < evaluation.exposed_weaknesses.length; i++) {
+    if (newDrills.length >= 8) break;
+    const weakness = evaluation.exposed_weaknesses[i].trim();
+    if (!weakness) continue;
+
+    const alreadyCovered = existingTokens.some((tok) =>
+      containsSkillToken(weakness, tok)
+    );
+    if (alreadyCovered) continue;
+
+    const matchingAction = evaluation.actionable_drills.find((ad) =>
+      weakness
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length >= 4)
+        .some((w) => containsSkillToken(`${ad.question_asked} ${ad.critique}`, w))
+    );
+
+    newDrills.push({
+      id: `drill-eval-${sessionId.slice(0, 8)}-${i + 1}`,
+      title: `Address interview weakness: ${weakness.slice(0, 60)}`,
+      target_skill: null,
+      target_claim: weakness,
+      source_requirement: `Interview evaluation (${sessionId})`,
+      source_candidate_evidence: null,
+      reason: `Exposed during interview session ${sessionId}.`,
+      task_description: matchingAction
+        ? `Re-answer "${matchingAction.question_asked}" addressing: ${matchingAction.critique}`
+        : `Prepare a concise, concrete technical walkthrough addressing: ${weakness}`,
+      expected_demonstration: matchingAction
+        ? matchingAction.stronger_framing
+        : 'Deliver a structured explanation with concrete architecture tradeoffs and verifiable details.',
+      evaluation_criteria: [
+        'Addresses the specific critique without vague generalizations',
+        'Grounds answer in verifiable project or technical mechanisms',
+      ],
+      practice_status: 'not_started',
+      competency_status: 'needs_work',
+      user_attempt_note: null,
+      artifact_url: null,
+      verified_by_session_id: sessionId,
+      evidence_summary: weakness,
+      last_evaluated_at: evaluatedAt,
+    });
+  }
+
+  return PreparationPlanSchema.parse({
+    ...reconciled,
+    drills: newDrills,
+    overall_progress: computeOverallProgress(newDrills),
+  });
+}
+
+export interface PreparationInterviewContext {
+  weak_evidence_skills: string[];
+  active_untested_drills: Array<{
+    id: string;
+    title: string;
+    target_skill: string | null;
+    target_claim: string | null;
+    expected_demonstration: string;
+  }>;
+  needs_work_drills: Array<{
+    id: string;
+    title: string;
+    target_skill: string | null;
+    target_claim: string | null;
+    evidence_summary: string | null;
+  }>;
+  demonstrated_claims_to_defend: Array<{
+    title: string;
+    target_skill: string | null;
+    target_claim: string | null;
+    source_candidate_evidence: string | null;
+  }>;
+}
+
+export function buildPreparationContext(
+  plan: PreparationPlan | null | undefined,
+  matchAnalysis?: MatchAnalysis | null
+): PreparationInterviewContext {
+  const drills = plan?.drills ?? [];
+
+  return {
+    weak_evidence_skills: matchAnalysis?.gaps?.weak_evidence_skills ?? [],
+    active_untested_drills: drills
+      .filter((d) => d.competency_status === 'untested')
+      .map((d) => ({
+        id: d.id,
+        title: d.title,
+        target_skill: d.target_skill,
+        target_claim: d.target_claim,
+        expected_demonstration: d.expected_demonstration,
+      })),
+    needs_work_drills: drills
+      .filter(
+        (d) =>
+          d.competency_status === 'needs_work' ||
+          d.competency_status === 'needs_reassessment'
+      )
+      .map((d) => ({
+        id: d.id,
+        title: d.title,
+        target_skill: d.target_skill,
+        target_claim: d.target_claim,
+        evidence_summary: d.evidence_summary,
+      })),
+    demonstrated_claims_to_defend: drills
+      .filter((d) => d.source_candidate_evidence !== null)
+      .map((d) => ({
+        title: d.title,
+        target_skill: d.target_skill,
+        target_claim: d.target_claim,
+        source_candidate_evidence: d.source_candidate_evidence,
+      })),
+  };
+}
