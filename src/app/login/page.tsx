@@ -16,6 +16,13 @@ import Link from 'next/link';
 import { Banner } from '@/design-system/primitives/Banner';
 import { Wordmark } from '@/design-system/primitives/Wordmark';
 
+function getSafeNextPath(rawNext: string | null, fallback = '/dashboard'): string {
+  if (!rawNext || !rawNext.startsWith('/') || rawNext.startsWith('//')) {
+    return fallback;
+  }
+  return rawNext;
+}
+
 function AuthContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -188,7 +195,7 @@ function AuthContent() {
           email: email.trim(),
           password,
           options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/onboarding`,
           },
         });
         if (error) throw error;
@@ -196,6 +203,19 @@ function AuthContent() {
         if (data?.user && !data.session) {
           setSuccessNotice('Account registered! Please check your email to confirm your registration.');
           setLoading(false);
+          return;
+        }
+
+        if (data?.session && data?.user) {
+          await supabase
+            .from('profiles')
+            .upsert({ id: data.user.id, onboarding_completed: false }, { onConflict: 'id' });
+
+          const redirected = await executePendingAnalysisIfPresent();
+          if (!redirected) {
+            router.push('/onboarding');
+            router.refresh();
+          }
           return;
         }
       } else {
@@ -219,14 +239,15 @@ function AuthContent() {
             .eq('id', currentUser.id)
             .single();
 
-          if (isSignUp || profile?.onboarding_completed === false) {
+          if (!profile || profile.onboarding_completed === false) {
             router.push('/onboarding');
             router.refresh();
             return;
           }
         }
 
-        router.push('/dashboard');
+        const safeNext = getSafeNextPath(searchParams.get('next'), '/dashboard');
+        router.push(safeNext);
         router.refresh();
       }
     } catch (err: unknown) {

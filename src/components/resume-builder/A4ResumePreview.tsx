@@ -2,8 +2,16 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { ResumeTree } from '@trace/engine';
+import { FormattedBoldText } from '@/components/resume/BulletRefinerPopover';
+import { highlightMatchedKeywords } from '@/lib/resume-builder/keywordHighlighter';
 
-export function A4ResumePreview({ tree }: { tree: ResumeTree }) {
+export function A4ResumePreview({
+  tree,
+  targetJdKeywords = [],
+}: {
+  tree: ResumeTree;
+  targetJdKeywords?: string[];
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.72);
 
@@ -57,7 +65,11 @@ export function A4ResumePreview({ tree }: { tree: ResumeTree }) {
             {exp.bullets.length > 0 && (
               <ul className="mt-1 list-disc space-y-1 pl-4 text-[12px] leading-[1.45] text-zinc-800">
                 {exp.bullets.map((b) => (
-                  <li key={b.id}>{b.text}</li>
+                  <li key={b.id}>
+                    <FormattedBoldText
+                      text={highlightMatchedKeywords(b.text, targetJdKeywords)}
+                    />
+                  </li>
                 ))}
               </ul>
             )}
@@ -94,7 +106,11 @@ export function A4ResumePreview({ tree }: { tree: ResumeTree }) {
               {proj.bullets.length > 0 && (
                 <ul className="mt-1 list-disc space-y-1 pl-4 text-[12px] leading-[1.45] text-zinc-800">
                   {proj.bullets.map((b) => (
-                    <li key={b.id}>{b.text}</li>
+                    <li key={b.id}>
+                      <FormattedBoldText
+                        text={highlightMatchedKeywords(b.text, targetJdKeywords)}
+                      />
+                    </li>
                   ))}
                 </ul>
               )}
@@ -152,7 +168,9 @@ export function A4ResumePreview({ tree }: { tree: ResumeTree }) {
                 Summary
               </h2>
               <p className="mt-1.5 text-[12px] leading-[1.45] text-zinc-800">
-                {tree.summary.trim()}
+                <FormattedBoldText
+                  text={highlightMatchedKeywords(tree.summary.trim(), targetJdKeywords)}
+                />
               </p>
             </section>
           )}

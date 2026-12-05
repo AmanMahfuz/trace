@@ -15,6 +15,7 @@ import { Toast } from '@/design-system/primitives/Toast';
 import { Banner } from '@/design-system/primitives/Banner';
 import { ThisWeekStrip } from '@/components/ThisWeekStrip';
 import { ApplicationForPlanner } from '@/lib/planner';
+import { RejectionAutopsyModal } from '@/components/dashboard/RejectionAutopsyModal';
 import {
   Search,
   Plus,
@@ -27,6 +28,8 @@ interface ApplicationData {
   id: string;
   status: string;
   outcome?: string;
+  company_name?: string | null;
+  role_title?: string | null;
   odds?: { band: string };
   ghost?: { level: string };
   created_at: string;
@@ -60,6 +63,11 @@ export default function DashboardPage() {
   const [analyzeStatus, setAnalyzeStatus] = useState('');
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [autopsyTarget, setAutopsyTarget] = useState<{
+    id: string;
+    company_name: string | null;
+    role_title: string | null;
+  } | null>(null);
 
   useEffect(() => {
     async function load() {
@@ -137,6 +145,17 @@ export default function DashboardPage() {
         )
       );
       showToast(`Outcome updated to "${outcome}"`);
+
+      if (outcome === 'rejected') {
+        const targetApp = apps.find((a) => a.id === id);
+        if (targetApp) {
+          setAutopsyTarget({
+            id: targetApp.id,
+            company_name: targetApp.company_name ?? targetApp.jobs?.company ?? null,
+            role_title: targetApp.role_title ?? targetApp.jobs?.title ?? null,
+          });
+        }
+      }
     } finally {
       setUpdatingId(null);
     }
@@ -534,6 +553,14 @@ export default function DashboardPage() {
           </div>
         </div>
       </Dialog>
+
+      <RejectionAutopsyModal
+        application={autopsyTarget}
+        onClose={() => setAutopsyTarget(null)}
+        onCompleted={() => {
+          showToast('Rejection autopsy saved and weak areas queued for future Arena drills.');
+        }}
+      />
 
       {toastMessage && <Toast message={toastMessage} onClose={() => setToastMessage(null)} />}
     </div>

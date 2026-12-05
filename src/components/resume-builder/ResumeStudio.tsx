@@ -6,6 +6,8 @@ import { useRouter } from 'next/navigation';
 import type { ResumeTree } from '@trace/engine';
 import { buildAtsDiagnosticCards, runAtsResumeLint } from '@/lib/ats/resumeLint';
 import { A4ResumePreview } from './A4ResumePreview';
+import { BulletRefinerPopover } from '@/components/resume/BulletRefinerPopover';
+import { TraceA4PdfDocument } from '@/components/resume/TraceA4PdfDocument';
 
 type SectionKey = 'profile' | 'contact' | 'education' | 'projects' | 'experience' | 'skills';
 
@@ -120,7 +122,9 @@ export function ResumeStudio({
   const [tree, setTree] = useState<ResumeTree>(initialTree);
   const [openSection, setOpenSection] = useState<SectionKey>(resumeId ? 'projects' : 'contact');
   const [activeTab, setActiveTab] = useState<'edit' | 'versions'>('edit');
+  const [previewMode, setPreviewMode] = useState<'visual' | 'raw'>('visual');
   const [isSaving, setIsSaving] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [skillInput, setSkillInput] = useState('');
   const [certInput, setCertInput] = useState('');
@@ -224,6 +228,31 @@ export function ResumeStudio({
     }
   };
 
+  const handleDownloadPdf = async () => {
+    setIsDownloadingPdf(true);
+    setSaveError(null);
+    try {
+      const { pdf } = await import('@react-pdf/renderer');
+      const fullName = (tree.contact.name || title || 'Candidate').trim().replace(/\s+/g, '_');
+      const blob = await pdf(
+        <TraceA4PdfDocument data={tree as unknown as Record<string, unknown>} />
+      ).toBlob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${fullName}_Resume.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      void handleSave();
+    } catch (err: unknown) {
+      setSaveError(err instanceof Error ? err.message : 'PDF generation failed');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-white text-zinc-900">
       {/* Unified 56px Top Studio Bar */}
@@ -265,6 +294,25 @@ export function ResumeStudio({
           >
             ATS Checks ({lintIssues.length})
           </button>
+          <span className="mx-1 h-4 w-px bg-zinc-200" />
+          <button
+            type="button"
+            onClick={() => setPreviewMode('visual')}
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+              previewMode === 'visual' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-500'
+            }`}
+          >
+            A4 Visual
+          </button>
+          <button
+            type="button"
+            onClick={() => setPreviewMode('raw')}
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+              previewMode === 'raw' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-500'
+            }`}
+          >
+            ATS Raw Stream
+          </button>
         </div>
 
         {/* Actions */}
@@ -281,14 +329,14 @@ export function ResumeStudio({
               : `${lintIssues.length} ATS ${lintIssues.length === 1 ? 'Check' : 'Checks'}`}
           </span>
 
-          {resumeId && (
-            <a
-              href={`/api/resumes/${resumeId}/pdf`}
-              className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
-            >
-              Export PDF
-            </a>
-          )}
+          <button
+            type="button"
+            disabled={isDownloadingPdf}
+            onClick={() => void handleDownloadPdf()}
+            className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
+          >
+            {isDownloadingPdf ? 'Rendering PDF...' : 'Download A4 PDF'}
+          </button>
 
           <button
             type="button"
@@ -413,8 +461,8 @@ export function ResumeStudio({
                       {isOpen && (
                         <div className="border-t border-zinc-100 p-4 space-y-3">
                           {sec.key === 'profile' && (
-                            <div>
-                              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                            <div className="space-y-2">
+                              <label className="block text-xs font-medium text-zinc-700">
                                 Summary (Optional — 2 lines max)
                               </label>
                               <textarea
@@ -423,6 +471,12 @@ export function ResumeStudio({
                                 onChange={(e) => setTree({ ...tree, summary: e.target.value })}
                                 placeholder="Final-year CS student specializing in TypeScript and PostgreSQL..."
                                 className="w-full rounded-lg border border-zinc-300 p-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none"
+                              />
+                              <BulletRefinerPopover
+                                originalText={tree.summary ?? ''}
+                                sectionType="summary"
+                                techStackContext={tree.skills}
+                                onApply={(refined) => setTree({ ...tree, summary: refined })}
                               />
                             </div>
                           )}
@@ -614,6 +668,25 @@ export function ResumeStudio({
                                     }}
                                     className="w-full rounded border border-zinc-300 p-2 text-xs"
                                   />
+                                  {proj.bullets.map((b, bIdx) => (
+                                    <div key={b.id} className="rounded-lg bg-zinc-50 p-2 space-y-1">
+                                      <p className="text-[11px] text-zinc-600 truncate">
+                                        Bullet {bIdx + 1}: {b.text}
+                                      </p>
+                                      <BulletRefinerPopover
+                                        originalText={b.text}
+                                        sectionType="project"
+                                        techStackContext={[...tree.skills, ...proj.tech]}
+                                        onApply={(refined) => {
+                                          const next = [...tree.projects];
+                                          const nextBullets = [...proj.bullets];
+                                          nextBullets[bIdx] = { ...b, text: refined };
+                                          next[idx] = { ...proj, bullets: nextBullets };
+                                          setTree({ ...tree, projects: next });
+                                        }}
+                                      />
+                                    </div>
+                                  ))}
                                 </div>
                               ))}
                               <button
@@ -709,6 +782,25 @@ export function ResumeStudio({
                                     }}
                                     className="w-full rounded border border-zinc-300 p-2 text-xs"
                                   />
+                                  {exp.bullets.map((b, bIdx) => (
+                                    <div key={b.id} className="rounded-lg bg-zinc-50 p-2 space-y-1">
+                                      <p className="text-[11px] text-zinc-600 truncate">
+                                        Bullet {bIdx + 1}: {b.text}
+                                      </p>
+                                      <BulletRefinerPopover
+                                        originalText={b.text}
+                                        sectionType="experience"
+                                        techStackContext={tree.skills}
+                                        onApply={(refined) => {
+                                          const next = [...tree.experience];
+                                          const nextBullets = [...exp.bullets];
+                                          nextBullets[bIdx] = { ...b, text: refined };
+                                          next[idx] = { ...exp, bullets: nextBullets };
+                                          setTree({ ...tree, experience: next });
+                                        }}
+                                      />
+                                    </div>
+                                  ))}
                                 </div>
                               ))}
                               <button
@@ -829,7 +921,52 @@ export function ResumeStudio({
           }}
         >
           <div className="w-full max-w-[680px]">
-            <A4ResumePreview tree={tree} />
+            {previewMode === 'visual' ? (
+              <A4ResumePreview tree={tree} />
+            ) : (
+              <div className="rounded-2xl border border-zinc-200 bg-white p-6 font-mono text-xs leading-relaxed text-zinc-800 shadow-sm space-y-4">
+                <div className="border-b border-zinc-200 pb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                  ATS Linear Plain-Text Extraction Order
+                </div>
+                <pre className="whitespace-pre-wrap break-words font-mono text-xs">
+                  {[
+                    tree.contact.name || 'Candidate Name',
+                    [tree.contact.location, tree.contact.phone, tree.contact.email, tree.contact.github, tree.contact.linkedin]
+                      .filter(Boolean)
+                      .join(' | '),
+                    tree.summary ? `\nSUMMARY\n${tree.summary.replace(/\*\*/g, '')}` : '',
+                    tree.skills.length ? `\nTECHNICAL SKILLS\n${tree.skills.join(', ')}` : '',
+                    tree.experience.length
+                      ? `\nEXPERIENCE\n${tree.experience
+                          .map(
+                            (e) =>
+                              `${e.title} — ${e.company} (${[e.startDate, e.endDate].filter(Boolean).join(' - ')})\n${e.bullets
+                                .map((b) => `- ${b.text.replace(/\*\*/g, '')}`)
+                                .join('\n')}`
+                          )
+                          .join('\n\n')}`
+                      : '',
+                    tree.projects.length
+                      ? `\nPROJECTS\n${tree.projects
+                          .map(
+                            (p) =>
+                              `${p.name} (${p.tech.join(', ')})\n${p.bullets
+                                .map((b) => `- ${b.text.replace(/\*\*/g, '')}`)
+                                .join('\n')}`
+                          )
+                          .join('\n\n')}`
+                      : '',
+                    tree.education.length
+                      ? `\nEDUCATION\n${tree.education
+                          .map((edu) => `${edu.degree} — ${edu.school} (${edu.year ?? ''}) ${edu.gpa ? `CGPA: ${edu.gpa}` : ''}`)
+                          .join('\n')}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n')}
+                </pre>
+              </div>
+            )}
           </div>
         </section>
       </div>

@@ -40,8 +40,8 @@ export async function POST(req: Request) {
 
     const body = RequestSchema.parse(await req.json());
 
-    // Fetch session & application in parallel under owner-scoped RLS
-    const [{ data: session, error: sessionErr }, { data: app, error: appErr }] =
+    // Fetch session, application, and carry-over weak areas in parallel under owner-scoped RLS
+    const [{ data: session, error: sessionErr }, { data: app, error: appErr }, { data: profile }] =
       await Promise.all([
         supabase
           .from('interview_sessions')
@@ -54,6 +54,11 @@ export async function POST(req: Request) {
           .select('id, locked_resume_snapshot, parsed_jd_json, gap_analysis_json, canonical_profile_id')
           .eq('id', body.applicationId)
           .eq('user_id', user.id)
+          .single(),
+        supabase
+          .from('profiles')
+          .select('carry_over_weak_areas')
+          .eq('id', user.id)
           .single(),
       ]);
 
@@ -91,11 +96,16 @@ export async function POST(req: Request) {
         : 'technical_lead'
     ) as 'recruiter' | 'technical_lead' | 'founder';
 
+    const carryOverWeakAreas: string[] = Array.isArray(profile?.carry_over_weak_areas)
+      ? (profile.carry_over_weak_areas as string[])
+      : [];
+
     const baseSystemInstruction = buildInterviewerPrompt(
       resumeContext ?? {},
       (app.parsed_jd_json as Record<string, unknown>) ?? {},
       trueGaps,
-      persona
+      persona,
+      carryOverWeakAreas
     );
 
     const existingTranscript: TranscriptTurn[] = Array.isArray(session.transcript_json)

@@ -41,7 +41,10 @@ interface GenerateTextParams {
 }
 
 function getGoogleClient() {
-  const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY || 'dummy_test_key';
+  const apiKey =
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    'dummy_test_key';
   return createGoogleGenerativeAI({ apiKey });
 }
 
@@ -200,7 +203,11 @@ export async function generateJSON<T extends z.ZodTypeAny>(
       );
     }
     const msg = err instanceof Error ? err.message : String(err);
-    if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY && !process.env.ANTHROPIC_API_KEY) {
+    if (
+      !process.env.GOOGLE_GENERATIVE_AI_API_KEY &&
+      !process.env.GEMINI_API_KEY &&
+      !process.env.ANTHROPIC_API_KEY
+    ) {
       throw new AIUnavailableError(
         'AI service configuration missing. Please add your GOOGLE_GENERATIVE_AI_API_KEY in .env.local.'
       );

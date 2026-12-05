@@ -6,6 +6,7 @@ import {
   ApplicationStatus,
   transitionApplicationStatus,
 } from '@/app/actions/kanban';
+import { RejectionAutopsyModal } from '@/components/dashboard/RejectionAutopsyModal';
 
 export interface KanbanCard {
   id: string;
@@ -31,6 +32,11 @@ const COLUMNS: Array<{ id: ApplicationStatus; label: string }> = [
 export function KanbanBoard({ initialCards }: { initialCards: KanbanCard[] }) {
   const [cards, setCards] = useState<KanbanCard[]>(initialCards);
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [autopsyTarget, setAutopsyTarget] = useState<{
+    id: string;
+    company_name: string | null;
+    role_title: string | null;
+  } | null>(null);
   const [, startTransition] = useTransition();
 
   const handleDrop = (targetStatus: ApplicationStatus) => {
@@ -66,6 +72,14 @@ export function KanbanBoard({ initialCards }: { initialCards: KanbanCard[] }) {
     startTransition(async () => {
       await transitionApplicationStatus(card.id, targetStatus, nextOrder);
     });
+
+    if (targetStatus === 'rejected') {
+      setAutopsyTarget({
+        id: card.id,
+        company_name: card.company_name,
+        role_title: card.role_title,
+      });
+    }
   };
 
   return (
@@ -135,6 +149,11 @@ export function KanbanBoard({ initialCards }: { initialCards: KanbanCard[] }) {
           </div>
         );
       })}
+      <RejectionAutopsyModal
+        application={autopsyTarget}
+        onClose={() => setAutopsyTarget(null)}
+        onCompleted={() => {}}
+      />
     </div>
   );
 }

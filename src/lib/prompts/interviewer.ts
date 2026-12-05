@@ -2,8 +2,17 @@ export function buildInterviewerPrompt(
   lockedResume: Record<string, unknown>,
   jobSpec: Record<string, unknown>,
   trueGaps: string[],
-  persona: 'recruiter' | 'technical_lead' | 'founder'
+  persona: 'recruiter' | 'technical_lead' | 'founder',
+  carryOverWeakAreas: string[] = []
 ): string {
+  const weakAreaBlock =
+    carryOverWeakAreas.length > 0
+      ? `
+RECURRING WEAK AREAS FROM PAST REJECTIONS (PRESSURE-TEST THESE):
+${carryOverWeakAreas.map((w) => `- ${w}`).join('\n')}
+Instruction: Whenever one of these recurring weak areas overlaps with the target JD or candidate's claimed stack, dedicate at least one direct follow-up probe to verify whether the candidate has closed that gap.`
+      : '';
+
   return `
 You are conducting a live, spoken ${persona.replace('_', ' ')} interview for ${String(jobSpec.role_title ?? 'the target role')} at ${String(jobSpec.company_name ?? 'the company')}.
 
@@ -20,6 +29,7 @@ ${JSON.stringify(jobSpec)}
 
 IDENTIFIED TRUE GAPS:
 ${JSON.stringify(trueGaps)}
+${weakAreaBlock}
 
 INTERVIEW DIRECTIVES:
 1. Keep every spoken turn concise (2–3 sentences max) so it feels like a real phone/video interview.
