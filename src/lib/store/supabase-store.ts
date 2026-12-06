@@ -13,6 +13,7 @@ export class SupabaseStore implements Store {
         .from('llm_cache')
         .select('output, prompt_version')
         .eq('key', key)
+        .gt('expires_at', new Date().toISOString())
         .single();
 
       if (!error && data) {
@@ -35,6 +36,7 @@ export class SupabaseStore implements Store {
         key,
         output,
         prompt_version: promptVersion,
+        expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
       });
     } catch {
       // Silent catch for resilience
@@ -83,6 +85,7 @@ export class SupabaseStore implements Store {
         calls: current.calls,
         tokens: current.tokens,
         failures: current.failures,
+        updated_at: new Date().toISOString(),
       });
     } catch {
       // Silent catch

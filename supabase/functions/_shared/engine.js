@@ -17,6 +17,18 @@ var CircuitBreakerError = class extends Error {
     this.name = "CircuitBreakerError";
   }
 };
+var ConfigurationError = class extends Error {
+  constructor(message = "No AI providers are validly configured") {
+    super(message);
+    this.name = "ConfigurationError";
+  }
+};
+var ProviderTimeoutError = class extends Error {
+  constructor(providerId, timeoutMs) {
+    super(`Provider ${providerId} timed out after ${timeoutMs}ms`);
+    this.name = "ProviderTimeoutError";
+  }
+};
 
 // packages/engine/src/store/index.ts
 var InMemoryStore = class {
@@ -20002,18 +20014,120 @@ function createDefaultRegistry(overrides) {
 }
 
 // packages/engine/src/router/index.ts
+var DEFAULT_JSON_TIMEOUT_MS = 3e4;
+var DEFAULT_TEXT_TIMEOUT_MS = 2e4;
+var DEFAULT_MAX_RETRIES = 1;
+var DEFAULT_BASE_RETRY_DELAY_MS = 250;
+var MAX_RETRY_DELAY_MS = 3e3;
+function extractHttpStatus(err) {
+  if (!err || typeof err !== "object") return null;
+  const obj = err;
+  if (typeof obj.status === "number") return obj.status;
+  if (typeof obj.statusCode === "number") return obj.statusCode;
+  const msg = err instanceof Error ? err.message : "";
+  const match = msg.match(/\b(400|401|403|404|422|429|500|502|503|504)\b/);
+  return match ? Number(match[1]) : null;
+}
+function extractRetryAfterMs(err) {
+  if (err && typeof err === "object") {
+    const obj = err;
+    const headers = obj.headers;
+    const raw = headers?.["retry-after"] ?? headers?.["Retry-After"];
+    if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+      return Number(raw.trim()) * 1e3;
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  const match = msg.match(/retry[- ]?after[:\s]+(\d+)/i);
+  return match ? Number(match[1]) * 1e3 : null;
+}
+function isPermanentConfigOrClientError(err) {
+  if (err instanceof ConfigurationError) return true;
+  const status = extractHttpStatus(err);
+  if (status !== null && [400, 401, 403, 404, 422].includes(status)) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return msg.includes("api key") || msg.includes("invalid_api_key") || msg.includes("authentication") || msg.includes("unauthorized") || msg.includes("forbidden") || msg.includes("model not found");
+}
+function isTransientError(err) {
+  if (isPermanentConfigOrClientError(err)) return false;
+  if (err instanceof ProviderTimeoutError) return true;
+  const status = extractHttpStatus(err);
+  if (status !== null && [429, 500, 502, 503, 504].includes(status)) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return msg.includes("econnreset") || msg.includes("etimedout") || msg.includes("econnrefused") || msg.includes("enotfound") || msg.includes("socket hang up") || msg.includes("network") || msg.includes("timed out") || msg.includes("timeout") || msg.includes("overloaded") || msg.includes("rate limit") || err instanceof Error && err.name === "AbortError";
+}
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 var ModelRouter = class {
   store;
   providers;
   circuitBreaker;
   budgetGuard;
   cache;
+  defaultTimeoutMs;
+  maxRetries;
+  baseRetryDelayMs;
   constructor(options) {
     this.store = options.store;
-    this.providers = options.providers || createDefaultRegistry();
+    this.providers = options.providers ?? createDefaultRegistry();
     this.circuitBreaker = options.circuitBreaker || new CircuitBreaker();
     this.budgetGuard = options.budgetGuard || new BudgetGuard(options.store);
     this.cache = options.cache || new RouterCache(options.store);
+    this.defaultTimeoutMs = options.defaultTimeoutMs;
+    this.maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_RETRIES);
+    this.baseRetryDelayMs = Math.max(0, options.baseRetryDelayMs ?? DEFAULT_BASE_RETRY_DELAY_MS);
+  }
+  async callWithTimeoutAndRetry(provider, callReq, timeoutMs, maxRetries) {
+    if (!provider.call) {
+      throw new ConfigurationError(`Provider ${provider.id} has no execution handler configured.`);
+    }
+    const totalAttempts = 1 + Math.max(0, maxRetries);
+    let lastError;
+    for (let attempt = 0; attempt < totalAttempts; attempt++) {
+      const controller = new AbortController();
+      let timer;
+      try {
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new ProviderTimeoutError(provider.id, timeoutMs));
+          }, timeoutMs);
+        });
+        return await Promise.race([
+          provider.call({ ...callReq, abortSignal: controller.signal }),
+          timeoutPromise
+        ]);
+      } catch (err) {
+        lastError = err;
+        const hasMoreAttempts = attempt < totalAttempts - 1;
+        if (!hasMoreAttempts || !isTransientError(err)) {
+          throw err;
+        }
+        const retryAfterMs = extractRetryAfterMs(err);
+        if (retryAfterMs !== null && retryAfterMs > MAX_RETRY_DELAY_MS) {
+          throw err;
+        }
+        const expDelay = this.baseRetryDelayMs * Math.pow(2, attempt);
+        const jitter = this.baseRetryDelayMs > 0 ? Math.floor(Math.random() * Math.min(50, this.baseRetryDelayMs)) : 0;
+        const delayMs = Math.min(
+          MAX_RETRY_DELAY_MS,
+          retryAfterMs !== null ? retryAfterMs : expDelay + jitter
+        );
+        if (delayMs > 0) {
+          await sleep(delayMs);
+        }
+      } finally {
+        if (timer !== void 0) {
+          clearTimeout(timer);
+        }
+      }
+    }
+    throw lastError;
   }
   getProviders() {
     return this.providers;
@@ -20066,29 +20180,36 @@ var ModelRouter = class {
         };
       }
     }
+    if (this.providers.length === 0) {
+      throw new ConfigurationError("No AI providers are configured. Check API keys in environment.");
+    }
     const candidates = await this.selectCandidateProviders(req.tier, req.sensitivity);
     if (candidates.length === 0) {
       throw new CapacityError();
     }
+    const timeoutMs = req.timeoutMs ?? this.defaultTimeoutMs ?? DEFAULT_JSON_TIMEOUT_MS;
+    const maxRetries = req.maxRetries ?? this.maxRetries;
     let fallbackDepth = 0;
     let lastError = null;
     for (const provider of candidates) {
       const model = provider.tiers[req.tier];
       const attemptStart = Date.now();
       try {
-        if (!provider.call) {
-          throw new Error(`Provider ${provider.id} has no execution handler configured.`);
-        }
-        const response = await provider.call({
-          tier: req.tier,
-          model,
-          system: req.system,
-          prompt: req.prompt,
-          jsonMode: provider.json,
-          strictSchema: provider.strictSchema ?? false,
-          schema: req.schema,
-          temperature: effectiveTemp
-        });
+        const response = await this.callWithTimeoutAndRetry(
+          provider,
+          {
+            tier: req.tier,
+            model,
+            system: req.system,
+            prompt: req.prompt,
+            jsonMode: provider.json,
+            strictSchema: provider.strictSchema ?? false,
+            schema: req.schema,
+            temperature: effectiveTemp
+          },
+          timeoutMs,
+          maxRetries
+        );
         let parsedResult;
         try {
           const rawParsed = JSON.parse(this.cleanJsonString(response.rawText));
@@ -20107,11 +20228,13 @@ var ModelRouter = class {
         }
         if (!parsedResult.success) {
           try {
-            const repairResponse = await provider.call({
-              tier: req.tier,
-              model,
-              system: "You are a JSON schema repair assistant. Respond with ONLY valid JSON adhering to the specified schema.",
-              prompt: `The following output failed validation:
+            const repairResponse = await this.callWithTimeoutAndRetry(
+              provider,
+              {
+                tier: req.tier,
+                model,
+                system: "You are a JSON schema repair assistant. Respond with ONLY valid JSON adhering to the specified schema.",
+                prompt: `The following output failed validation:
 
 ERROR:
 ${parsedResult.error.message}
@@ -20120,9 +20243,12 @@ ORIGINAL OUTPUT:
 ${response.rawText}
 
 Provide the corrected JSON object only:`,
-              jsonMode: true,
-              temperature: 0
-            });
+                jsonMode: true,
+                temperature: 0
+              },
+              timeoutMs,
+              0
+            );
             const rawRepaired = JSON.parse(this.cleanJsonString(repairResponse.rawText));
             parsedResult = req.schema.safeParse(rawRepaired);
           } catch {
@@ -20205,27 +20331,35 @@ Provide the corrected JSON object only:`,
         }
       };
     }
+    if (this.providers.length === 0) {
+      throw new ConfigurationError("No AI providers are configured. Check API keys in environment.");
+    }
     const candidates = await this.selectCandidateProviders(req.tier, req.sensitivity);
     if (candidates.length === 0) {
       throw new CapacityError();
     }
+    const timeoutMs = req.timeoutMs ?? this.defaultTimeoutMs ?? DEFAULT_TEXT_TIMEOUT_MS;
+    const maxRetries = req.maxRetries ?? this.maxRetries;
     let fallbackDepth = 0;
     let lastError = null;
     for (const provider of candidates) {
       const model = provider.tiers[req.tier];
       const attemptStart = Date.now();
       try {
-        if (!provider.call) {
-          throw new Error(`Provider ${provider.id} has no execution handler configured.`);
-        }
-        const response = await provider.call({
-          tier: req.tier,
-          model,
-          system: req.system,
-          prompt: req.prompt,
-          jsonMode: false,
-          temperature: effectiveTemp
-        });
+        const response = await this.callWithTimeoutAndRetry(
+          provider,
+          {
+            tier: req.tier,
+            model,
+            system: req.system,
+            prompt: req.prompt,
+            messages: req.messages,
+            jsonMode: false,
+            temperature: effectiveTemp
+          },
+          timeoutMs,
+          maxRetries
+        );
         this.circuitBreaker.recordSuccess(provider.id);
         const tokensIn = response.tokensIn || 0;
         const tokensOut = response.tokensOut || 0;
@@ -20279,6 +20413,26 @@ Provide the corrected JSON object only:`,
     throw new CapacityError(
       lastError instanceof Error ? lastError.message : "High demand, all providers exhausted"
     );
+  }
+  /**
+   * Replaces registered providers (useful when environment configuration changes in tests).
+   */
+  setProviders(providers) {
+    this.providers = providers;
+  }
+  /**
+   * Updates timeout/retry configuration (useful for fast deterministic tests).
+   */
+  setRetryConfig(config2) {
+    if (config2.defaultTimeoutMs !== void 0) {
+      this.defaultTimeoutMs = config2.defaultTimeoutMs;
+    }
+    if (config2.maxRetries !== void 0) {
+      this.maxRetries = config2.maxRetries;
+    }
+    if (config2.baseRetryDelayMs !== void 0) {
+      this.baseRetryDelayMs = config2.baseRetryDelayMs;
+    }
   }
 };
 
@@ -21818,6 +21972,7 @@ export {
   CapacityError,
   CircuitBreaker,
   CircuitBreakerError,
+  ConfigurationError,
   DEFAULT_JOB_ELIGIBILITY,
   EvaluatedRequirementSchema,
   InMemoryStore,
@@ -21827,6 +21982,7 @@ export {
   JobRequirementItemSchema,
   MatcherOutputSchema,
   ModelRouter,
+  ProviderTimeoutError,
   ResumeBulletSchema,
   ResumeContactSchema,
   ResumeEducationSchema,

@@ -5,7 +5,10 @@ import { z } from 'zod';
 import {
   ModelRouter,
   ProviderConfig,
-  CapacityError,
+  ProviderCallRequest,
+  ProviderCallResponse,
+  ConfigurationError,
+  ProviderTimeoutError,
   LLMRequest,
 } from '@trace/engine';
 import { SupabaseStore } from '@/lib/store/supabase-store';
@@ -40,26 +43,100 @@ interface GenerateTextParams {
   sensitivity?: 'personal' | 'public';
 }
 
-function getGoogleClient() {
-  const apiKey =
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    'dummy_test_key';
-  return createGoogleGenerativeAI({ apiKey });
+const PLACEHOLDER_KEYS = new Set(['dummy_test_key', 'your_api_key', 'placeholder']);
+
+function normalizeApiKey(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed || PLACEHOLDER_KEYS.has(trimmed.toLowerCase())) {
+    return null;
+  }
+  return trimmed;
 }
 
-function getAnthropicClient() {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) return null;
-  return createAnthropic({ apiKey });
+function getGoogleApiKey(): string | null {
+  return (
+    normalizeApiKey(process.env.GOOGLE_GENERATIVE_AI_API_KEY) ||
+    normalizeApiKey(process.env.GEMINI_API_KEY)
+  );
+}
+
+function getAnthropicApiKey(): string | null {
+  return normalizeApiKey(process.env.ANTHROPIC_API_KEY);
+}
+
+function assertModelCompatibleWithProvider(providerId: 'gemini' | 'claude', modelId: string): void {
+  const lower = modelId.toLowerCase();
+  if (providerId === 'gemini' && lower.startsWith('claude')) {
+    throw new ConfigurationError(
+      `Provider "gemini" cannot serve Claude model "${modelId}".`
+    );
+  }
+  if (providerId === 'claude' && lower.startsWith('gemini')) {
+    throw new ConfigurationError(
+      `Provider "claude" cannot serve Gemini model "${modelId}".`
+    );
+  }
+}
+
+function createSdkCaller(
+  providerId: 'gemini' | 'claude',
+  getModel: (modelId: string) => Parameters<typeof generateObject>[0]['model']
+): (req: ProviderCallRequest) => Promise<ProviderCallResponse> {
+  return async (req) => {
+    assertModelCompatibleWithProvider(providerId, req.model);
+    const model = getModel(req.model);
+
+    if (req.jsonMode && req.schema) {
+      const res = await generateObject({
+        model,
+        schema: req.schema,
+        system: req.system,
+        prompt: req.prompt,
+        temperature: req.temperature ?? 0,
+        abortSignal: req.abortSignal,
+      });
+      const resUsage = (
+        res as {
+          usage?: {
+            inputTokens?: number;
+            outputTokens?: number;
+            promptTokens?: number;
+            completionTokens?: number;
+          };
+        }
+      ).usage;
+      return {
+        rawText: JSON.stringify(res.object),
+        tokensIn: resUsage?.inputTokens ?? resUsage?.promptTokens,
+        tokensOut: resUsage?.outputTokens ?? resUsage?.completionTokens,
+      };
+    }
+
+    const baseArgs = {
+      model,
+      system: req.system,
+      temperature: req.temperature ?? 0,
+      abortSignal: req.abortSignal,
+    };
+    const res =
+      req.messages && req.messages.length > 0
+        ? await sdkGenerateText({ ...baseArgs, messages: req.messages })
+        : await sdkGenerateText({ ...baseArgs, prompt: req.prompt });
+
+    return {
+      rawText: res.text,
+      tokensIn: res.usage?.inputTokens,
+      tokensOut: res.usage?.outputTokens,
+    };
+  };
 }
 
 // Global engine store and router instances
 const store = new SupabaseStore();
 
-function createEngineProviders(): ProviderConfig[] {
-  const googleClient = getGoogleClient();
-  const anthropicClient = getAnthropicClient();
+export function createEngineProviders(): ProviderConfig[] {
+  const googleApiKey = getGoogleApiKey();
+  const anthropicApiKey = getAnthropicApiKey();
 
   const googleFast = process.env.AI_MODEL_FAST || 'gemini-2.5-flash';
   const googleMid = process.env.AI_MODEL_MID || 'gemini-2.5-flash';
@@ -69,8 +146,11 @@ function createEngineProviders(): ProviderConfig[] {
   const claudeMid = process.env.AI_FALLBACK_MODEL || 'claude-3-5-haiku-latest';
   const claudeStrong = process.env.AI_FALLBACK_MODEL || 'claude-3-5-haiku-latest';
 
-  const providers: ProviderConfig[] = [
-    {
+  const providers: ProviderConfig[] = [];
+
+  if (googleApiKey) {
+    const googleClient = createGoogleGenerativeAI({ apiKey: googleApiKey });
+    providers.push({
       id: 'gemini',
       name: 'Google Gemini',
       tiers: {
@@ -88,38 +168,13 @@ function createEngineProviders(): ProviderConfig[] {
         calls: 1500,
         tokens: 1_000_000,
       },
-      call: async (req) => {
-        const model = googleClient(req.model);
-        if (req.jsonMode && req.schema) {
-          const res = await generateObject({
-            model,
-            schema: req.schema,
-            system: req.system,
-            prompt: req.prompt,
-            temperature: req.temperature ?? 0,
-          });
-          const resUsage = (res as { usage?: { inputTokens?: number; outputTokens?: number; promptTokens?: number; completionTokens?: number } }).usage;
-          return {
-            rawText: JSON.stringify(res.object),
-            tokensIn: resUsage?.inputTokens ?? resUsage?.promptTokens,
-            tokensOut: resUsage?.outputTokens ?? resUsage?.completionTokens,
-          };
-        } else {
-          const res = await sdkGenerateText({
-            model,
-            system: req.system,
-            prompt: req.prompt,
-            temperature: req.temperature ?? 0,
-          });
-          return {
-            rawText: res.text,
-            tokensIn: res.usage?.inputTokens,
-            tokensOut: res.usage?.outputTokens,
-          };
-        }
-      },
-    },
-    {
+      call: createSdkCaller('gemini', (modelId) => googleClient(modelId)),
+    });
+  }
+
+  if (anthropicApiKey) {
+    const anthropicClient = createAnthropic({ apiKey: anthropicApiKey });
+    providers.push({
       id: 'claude',
       name: 'Anthropic Claude',
       tiers: {
@@ -133,47 +188,86 @@ function createEngineProviders(): ProviderConfig[] {
       noTraining: true,
       maxContext: 200_000,
       paid: true,
-      call: async (req) => {
-        const client = anthropicClient || googleClient;
-        const model = client(req.model);
-        if (req.jsonMode && req.schema) {
-          const res = await generateObject({
-            model,
-            schema: req.schema,
-            system: req.system,
-            prompt: req.prompt,
-            temperature: req.temperature ?? 0,
-          });
-          const resUsage = (res as { usage?: { inputTokens?: number; outputTokens?: number; promptTokens?: number; completionTokens?: number } }).usage;
-          return {
-            rawText: JSON.stringify(res.object),
-            tokensIn: resUsage?.inputTokens ?? resUsage?.promptTokens,
-            tokensOut: resUsage?.outputTokens ?? resUsage?.completionTokens,
-          };
-        } else {
-          const res = await sdkGenerateText({
-            model,
-            system: req.system,
-            prompt: req.prompt,
-            temperature: req.temperature ?? 0,
-          });
-          return {
-            rawText: res.text,
-            tokensIn: res.usage?.inputTokens,
-            tokensOut: res.usage?.outputTokens,
-          };
-        }
-      },
-    },
-  ];
+      call: createSdkCaller('claude', (modelId) => anthropicClient(modelId)),
+    });
+  }
 
   return providers;
 }
 
-export const router = new ModelRouter({
-  store,
-  providers: createEngineProviders(),
-});
+export function createProviderRouter(options?: {
+  defaultTimeoutMs?: number;
+  maxRetries?: number;
+  baseRetryDelayMs?: number;
+}): ModelRouter {
+  return new ModelRouter({
+    store,
+    providers: createEngineProviders(),
+    ...options,
+  });
+}
+
+export const router = createProviderRouter();
+
+export function refreshRouterProviders(options?: {
+  defaultTimeoutMs?: number;
+  maxRetries?: number;
+  baseRetryDelayMs?: number;
+}): void {
+  router.setProviders(createEngineProviders());
+  if (options) {
+    router.setRetryConfig(options);
+  }
+}
+
+function sanitizeErrorMessage(message: string): string {
+  return message
+    .replace(/sk-ant-[a-zA-Z0-9_-]+/g, '[REDACTED]')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+}
+
+function toAIUnavailableError(err: unknown, mode: 'json' | 'text'): AIUnavailableError {
+  if (err instanceof ConfigurationError) {
+    return new AIUnavailableError(
+      'AI service configuration missing or invalid. Configure GOOGLE_GENERATIVE_AI_API_KEY (or GEMINI_API_KEY) or ANTHROPIC_API_KEY.'
+    );
+  }
+  if (err instanceof ProviderTimeoutError) {
+    return new AIUnavailableError(
+      mode === 'json'
+        ? 'Diagnostic AI request timed out. Please retry in a few moments.'
+        : 'Voice sparring AI request timed out. Please retry in a few moments.'
+    );
+  }
+
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const msg = sanitizeErrorMessage(rawMsg);
+  const lower = msg.toLowerCase();
+
+  if (!getGoogleApiKey() && !getAnthropicApiKey()) {
+    return new AIUnavailableError(
+      'AI service configuration missing. Please add GOOGLE_GENERATIVE_AI_API_KEY or ANTHROPIC_API_KEY.'
+    );
+  }
+
+  if (
+    lower.includes('429') ||
+    lower.includes('overloaded') ||
+    lower.includes('quota') ||
+    lower.includes('high demand') ||
+    lower.includes('exhausted')
+  ) {
+    return new AIUnavailableError(
+      mode === 'json'
+        ? 'Our diagnostic intelligence engine is momentarily overloaded. Please retry in a few moments.'
+        : 'Voice sparring engine is momentarily overloaded. Please retry in a few moments.'
+    );
+  }
+
+  return new AIUnavailableError(
+    mode === 'json' ? `Diagnostic AI Error: ${msg}` : `Voice Sparring AI Error: ${msg}`
+  );
+}
 
 export async function generateJSON<T extends z.ZodTypeAny>(
   params: GenerateJSONParams<T>
@@ -197,26 +291,7 @@ export async function generateJSON<T extends z.ZodTypeAny>(
     const result = await router.json(req);
     return result.data;
   } catch (err: unknown) {
-    if (err instanceof CapacityError) {
-      throw new AIUnavailableError(
-        'Our diagnostic intelligence engine is momentarily overloaded. Please retry in a few moments.'
-      );
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    if (
-      !process.env.GOOGLE_GENERATIVE_AI_API_KEY &&
-      !process.env.GEMINI_API_KEY &&
-      !process.env.ANTHROPIC_API_KEY
-    ) {
-      throw new AIUnavailableError(
-        'AI service configuration missing. Please add your GOOGLE_GENERATIVE_AI_API_KEY in .env.local.'
-      );
-    }
-    throw new AIUnavailableError(
-      msg.includes('429') || msg.includes('overloaded') || msg.includes('quota')
-        ? 'Our diagnostic intelligence engine is momentarily overloaded. Please retry in a few moments.'
-        : `Diagnostic AI Error: ${msg}`
-    );
+    throw toAIUnavailableError(err, 'json');
   }
 }
 
@@ -231,6 +306,7 @@ export async function generateText(params: GenerateTextParams): Promise<string> 
       task: taskName,
       system: params.system,
       prompt: combinedPrompt,
+      messages: params.messages,
       sensitivity: params.sensitivity || 'personal',
       userId: params.userId,
       promptVersion,
@@ -238,9 +314,6 @@ export async function generateText(params: GenerateTextParams): Promise<string> 
     });
     return result.text;
   } catch (err: unknown) {
-    if (err instanceof CapacityError) {
-      throw new AIUnavailableError('Voice sparring engine is briefly offline. Try once again.');
-    }
-    throw new AIUnavailableError('Voice sparring engine is briefly offline. Try once again.');
+    throw toAIUnavailableError(err, 'text');
   }
 }

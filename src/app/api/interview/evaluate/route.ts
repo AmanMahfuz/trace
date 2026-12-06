@@ -4,6 +4,11 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { adaptPreparationPlan } from '@/lib/intelligence/preparation';
 import {
+  TranscriptTurnSchema,
+  assessTranscriptSufficiency,
+  parsePersistedTranscript,
+} from '@/lib/intelligence/interview-evidence';
+import {
   InterviewEvaluationSchema,
   PreparationPlanSchema,
 } from '@/lib/schemas/ingest';
@@ -12,16 +17,11 @@ const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '',
 });
 
-const TranscriptTurnSchema = z.object({
-  role: z.enum(['user', 'interviewer']),
-  text: z.string().min(1),
-  timestamp: z.string().optional(),
-});
-
 const RequestSchema = z.object({
   sessionId: z.string().uuid(),
   applicationId: z.string().uuid(),
-  transcript: z.array(TranscriptTurnSchema).min(1),
+  // Optional and non-authoritative: server always evaluates persisted transcript_json
+  transcript: z.array(TranscriptTurnSchema).optional(),
   durationSeconds: z.number().nonnegative().optional(),
 });
 
@@ -63,7 +63,7 @@ export async function POST(req: Request) {
       await Promise.all([
         supabase
           .from('interview_sessions')
-          .select('id, application_id, evaluation_json')
+          .select('id, application_id, transcript_json, evaluation_json')
           .eq('id', body.sessionId)
           .eq('application_id', body.applicationId)
           .eq('user_id', user.id)
@@ -88,6 +88,18 @@ export async function POST(req: Request) {
       return NextResponse.json(
         { error: 'This interview session has already been evaluated.' },
         { status: 409 }
+      );
+    }
+
+    const persistedTranscript = parsePersistedTranscript(session.transcript_json);
+    const sufficiency = assessTranscriptSufficiency(persistedTranscript);
+    if (!sufficiency.sufficient) {
+      return NextResponse.json(
+        {
+          error: sufficiency.reason,
+          substantiveCandidateTurns: sufficiency.substantiveCandidateTurns,
+        },
+        { status: 422 }
       );
     }
 
@@ -116,7 +128,7 @@ export async function POST(req: Request) {
                 locked_resume: lockedResume,
                 job_spec: app.parsed_jd_json,
                 true_gaps: trueGaps,
-                interview_transcript: body.transcript,
+                interview_transcript: persistedTranscript,
               }),
             },
           ],
@@ -154,7 +166,6 @@ export async function POST(req: Request) {
     const { error: updateErr } = await supabase
       .from('interview_sessions')
       .update({
-        transcript_json: body.transcript,
         evaluation_json: evaluation,
         ended_at: new Date().toISOString(),
       })

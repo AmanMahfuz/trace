@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { generateJSON } from '@/lib/ai/provider';
-import { normalizeSkillName } from '@/lib/intelligence/candidate';
+import {
+  containsCandidateSkillToken,
+  normalizeSkillName,
+} from '@/lib/intelligence/candidate';
 import { containsSkillToken } from '@/lib/intelligence/matching';
 import {
   PreparationPlanSchema,
@@ -93,7 +96,25 @@ export function recordDrillPractice(
   });
 }
 
-function buildProfileEvidenceCorpus(profile: CandidateProfile): string {
+const GENERIC_EVIDENCE_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'will', 'have',
+  'has', 'had', 'are', 'was', 'were', 'been', 'being', 'into', 'onto', 'over',
+  'built', 'build', 'building', 'used', 'using', 'use', 'worked', 'working',
+  'work', 'experience', 'project', 'projects', 'system', 'systems', 'engineer',
+  'engineering', 'developer', 'team', 'app', 'application', 'applications',
+  'service', 'services', 'data', 'code', 'led', 'years', 'year', 'company',
+  'role', 'strong', 'good', 'great', 'infrastructure', 'platform', 'tools',
+]);
+
+function normalizeEvidenceText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9+#.\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildProfileEvidenceCorpus(profile: CandidateProfile): string {
   return [
     profile.summary ?? '',
     ...profile.skills,
@@ -105,12 +126,10 @@ function buildProfileEvidenceCorpus(profile: CandidateProfile): string {
       ...e.bullets,
       ...e.responsibilities,
       ...e.accomplishments,
-      ...e.technologies,
     ]),
     ...profile.projects.flatMap((p) => [
       p.name,
       p.evidence_summary ?? '',
-      ...p.tech,
       ...p.bullets,
     ]),
     ...profile.education.flatMap((ed) => [ed.degree, ed.institution, ed.branch ?? '']),
@@ -121,18 +140,188 @@ function buildProfileEvidenceCorpus(profile: CandidateProfile): string {
     .toLowerCase();
 }
 
-function sanitizeCandidateEvidence(
+export function sanitizeCandidateEvidence(
   evidence: string | null,
   profileCorpus: string
 ): string | null {
   if (!evidence || !evidence.trim()) return null;
-  const words = evidence
-    .toLowerCase()
-    .split(/[^a-z0-9+.#]+/)
-    .filter((w) => w.length >= 3);
-  if (words.length === 0) return null;
-  const hasMatch = words.some((w) => containsSkillToken(profileCorpus, w));
-  return hasMatch ? evidence.trim() : null;
+  const normEvidence = normalizeEvidenceText(evidence);
+  const normCorpus = normalizeEvidenceText(profileCorpus);
+  if (!normEvidence || !normCorpus) return null;
+
+  // 1. Direct normalized phrase match (preserves short distinctive skills & punctuation variance)
+  if (normEvidence.length >= 2 && containsCandidateSkillToken(normCorpus, normEvidence)) {
+    return evidence.trim();
+  }
+  if (normEvidence.split(' ').length >= 2 && normCorpus.includes(normEvidence)) {
+    return evidence.trim();
+  }
+
+  // 2. Meaningful non-generic token overlap
+  const meaningfulTokens = Array.from(
+    new Set(
+      normEvidence
+        .split(' ')
+        .filter((w) => w.length >= 2 && !GENERIC_EVIDENCE_STOPWORDS.has(w))
+    )
+  );
+  if (meaningfulTokens.length === 0) return null;
+
+  const matchedCount = meaningfulTokens.filter((w) =>
+    containsCandidateSkillToken(normCorpus, w)
+  ).length;
+
+  if (meaningfulTokens.length <= 2) {
+    return matchedCount === meaningfulTokens.length ? evidence.trim() : null;
+  }
+
+  return matchedCount >= 2 && matchedCount / meaningfulTokens.length >= 0.6
+    ? evidence.trim()
+    : null;
+}
+
+const REQUIREMENT_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'will', 'have',
+  'required', 'must', 'preferred', 'nice', 'good', 'strong', 'experience',
+  'years', 'year', 'skills', 'skill', 'ability', 'knowledge', 'using', 'build',
+  'general', 'software', 'engineering', 'best', 'practices', 'role', 'position',
+]);
+
+const WEAKNESS_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'weak', 'weakness',
+  'lacked', 'lacks', 'lack', 'missing', 'poor', 'depth', 'experience', 'understanding',
+  'knowledge', 'candidate', 'failed', 'explain', 'handle', 'handling', 'unable',
+  'insufficient', 'needs', 'work', 'area', 'areas', 'topic', 'topics', 'about',
+  'without', 'could', 'not', 'did', 'production', 'answer', 'answers',
+]);
+
+function extractTokensExcluding(text: string, stopwords: Set<string>, minLen = 2): string[] {
+  return Array.from(
+    new Set(
+      normalizeEvidenceText(text)
+        .split(' ')
+        .filter((t) => t.length >= minLen && !stopwords.has(t))
+    )
+  );
+}
+
+/**
+ * Grounds an LLM-proposed source_requirement against real JobSpec requirements.
+ * Returns the canonical JobSpec requirement string when matched (exact, paraphrased,
+ * or via a grounded targetSkill), or null when the requirement is fabricated/ungrounded.
+ */
+export function groundSourceRequirement(
+  rawSourceReq: string,
+  targetSkill: string | null,
+  allJobRequirements: string[]
+): string | null {
+  if (allJobRequirements.length === 0) return null;
+
+  const trimmed = rawSourceReq.trim();
+  const normRaw = normalizeEvidenceText(trimmed);
+
+  // 1. Exact or skill-alias match against a real JobSpec requirement
+  if (normRaw) {
+    for (const req of allJobRequirements) {
+      if (normalizeEvidenceText(req) === normRaw) {
+        return req;
+      }
+      if (normalizeSkillName(trimmed).toLowerCase() === normalizeSkillName(req).toLowerCase()) {
+        return req;
+      }
+    }
+  }
+
+  // 2. Legitimate paraphrase or annotated requirement (e.g. "Python (required)", "designing scalable REST endpoints")
+  const rawTokens = extractTokensExcluding(trimmed, REQUIREMENT_STOPWORDS, 2);
+  if (rawTokens.length > 0) {
+    let bestReq: string | null = null;
+    let bestScore = 0;
+
+    for (const req of allJobRequirements) {
+      const reqTokens = extractTokensExcluding(req, REQUIREMENT_STOPWORDS, 2);
+      if (reqTokens.length === 0) continue;
+
+      const hits = reqTokens.filter((rt) =>
+        rawTokens.some((rawTok) => rawTok === rt || containsCandidateSkillToken(normRaw, rt))
+      ).length;
+
+      if (hits === 0) continue;
+
+      // Single-token JD skill requirement (e.g. "Python") matched in "Python (required)"
+      const reqCoverage = hits / reqTokens.length;
+      const rawCoverage = hits / rawTokens.length;
+      const isSingleSkillMatch = reqTokens.length === 1 && hits === 1 && rawTokens.length <= 2;
+      const isMultiTokenParaphrase = hits >= 2 && (reqCoverage >= 0.5 || rawCoverage >= 0.5);
+
+      if (isSingleSkillMatch || isMultiTokenParaphrase) {
+        const score = hits + reqCoverage;
+        if (score > bestScore) {
+          bestScore = score;
+          bestReq = req;
+        }
+      }
+    }
+
+    if (bestReq) return bestReq;
+  }
+
+  // 3. If rawSourceReq was generic/unhelpful, allow grounding ONLY if targetSkill itself
+  // maps to a real requirement in JobSpec
+  if (targetSkill && targetSkill.trim()) {
+    const parsedTargets = parseTargetSkills(targetSkill);
+    for (const target of parsedTargets) {
+      for (const req of allJobRequirements) {
+        if (
+          normalizeSkillName(target).toLowerCase() === normalizeSkillName(req).toLowerCase() ||
+          containsCandidateSkillToken(req, target)
+        ) {
+          return req;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function isWeaknessCoveredByExistingDrills(
+  weakness: string,
+  drills: PreparationDrill[]
+): boolean {
+  const weaknessTokens = extractTokensExcluding(weakness, WEAKNESS_STOPWORDS, 3);
+  if (weaknessTokens.length === 0) return false;
+
+  for (const drill of drills) {
+    const drillCoverageText = [
+      drill.title,
+      drill.target_skill ?? '',
+      drill.target_claim ?? '',
+      drill.task_description,
+    ].join(' ');
+
+    const matchedCount = weaknessTokens.filter((tok) =>
+      containsCandidateSkillToken(drillCoverageText, tok)
+    ).length;
+
+    // Single-token broad weakness (e.g., "Docker"): covered if an existing drill targets that skill
+    if (weaknessTokens.length === 1 && matchedCount === 1) {
+      return true;
+    }
+
+    // Specific subtopic weakness (e.g., "Docker networking", "TypeScript generics"):
+    // require >= 2 matching tokens AND >= 60% of the weakness tokens to appear in the SAME drill,
+    // preventing a broad "Docker" drill from suppressing a distinct "Docker networking" drill.
+    if (
+      weaknessTokens.length >= 2 &&
+      matchedCount >= 2 &&
+      matchedCount / weaknessTokens.length >= 0.6
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 const PREPARATION_SYSTEM_PROMPT = `
@@ -201,6 +390,16 @@ export async function generatePreparationPlan(params: {
     ])
   );
 
+  const allJobRequirements = Array.from(
+    new Set([
+      ...jobSpec.required_skills,
+      ...jobSpec.preferred_skills,
+      ...jobSpec.responsibilities,
+      ...jobSpec.required_qualifications,
+      ...jobSpec.preferred_qualifications,
+    ])
+  );
+
   const promptPayload = {
     role_title: jobSpec.role_title,
     company_name: jobSpec.company_name,
@@ -247,10 +446,19 @@ export async function generatePreparationPlan(params: {
   const profileCorpus = buildProfileEvidenceCorpus(profile);
   const filtered = generated.drills
     .filter((d) => !isGenericFillerDrill(d))
+    .map((d) => {
+      const groundedReq = groundSourceRequirement(
+        d.source_requirement,
+        d.target_skill,
+        allJobRequirements
+      );
+      return groundedReq ? { ...d, source_requirement: groundedReq } : null;
+    })
+    .filter((d): d is NonNullable<typeof d> => d !== null)
     .slice(0, 6);
 
   if (filtered.length === 0) {
-    throw new Error('Preparation model produced only generic or invalid drills.');
+    throw new Error('Preparation model produced only generic or ungrounded drills.');
   }
 
   const availablePrevious = previousPlan ? [...previousPlan.drills] : [];
@@ -364,14 +572,34 @@ export async function generatePreparationPlan(params: {
   });
 }
 
+const PROTECTED_SLASH_TERMS: Array<{ pattern: RegExp; placeholder: string; value: string }> = [
+  { pattern: /\bci\s*\/\s*cd\b/gi, placeholder: '__PROTECTED_CICD__', value: 'CI/CD' },
+  { pattern: /\btcp\s*\/\s*ip\b/gi, placeholder: '__PROTECTED_TCPIP__', value: 'TCP/IP' },
+  { pattern: /\bui\s*\/\s*ux\b/gi, placeholder: '__PROTECTED_UIUX__', value: 'UI/UX' },
+  { pattern: /\bpl\s*\/\s*sql\b/gi, placeholder: '__PROTECTED_PLSQL__', value: 'PL/SQL' },
+  { pattern: /\bi\s*\/\s*o\b/gi, placeholder: '__PROTECTED_IO__', value: 'I/O' },
+];
+
 /**
- * Splits comma/semicolon/"and"-separated multi-skill strings into normalized atomic skill tokens.
+ * Splits comma/semicolon/"and"/slash-separated multi-skill strings into normalized atomic skill tokens,
+ * while preserving legitimate slash-containing terms such as CI/CD.
  */
 export function parseTargetSkills(targetSkill: string | null | undefined): string[] {
   if (!targetSkill || !targetSkill.trim()) return [];
-  const parts = targetSkill
-    .split(/[,;]|\s+and\s+|\s*&\s*/i)
-    .map((p) => normalizeSkillName(p))
+  let masked = targetSkill;
+  for (const term of PROTECTED_SLASH_TERMS) {
+    masked = masked.replace(term.pattern, term.placeholder);
+  }
+
+  const parts = masked
+    .split(/[,;/]|\s+and\s+|\s*&\s*/i)
+    .map((p) => {
+      let restored = p.trim();
+      for (const term of PROTECTED_SLASH_TERMS) {
+        restored = restored.replace(term.placeholder, term.value);
+      }
+      return normalizeSkillName(restored);
+    })
     .filter(Boolean);
 
   const seen = new Set<string>();
@@ -386,20 +614,9 @@ export function parseTargetSkills(targetSkill: string | null | undefined): strin
   return unique;
 }
 
-function getDrillMatchTokens(drill: PreparationDrill): string[] {
-  const tokens: string[] = [...parseTargetSkills(drill.target_skill)];
-  if (drill.target_claim) {
-    const claimWords = drill.target_claim
-      .split(/[^a-zA-Z0-9+.#]+/)
-      .filter((w) => w.length >= 4);
-    tokens.push(...claimWords);
-  }
-  return Array.from(new Set(tokens));
-}
-
 function findTokenMatchInTexts(texts: string[], skill: string): string | null {
   for (const text of texts) {
-    if (containsSkillToken(text, skill)) {
+    if (containsCandidateSkillToken(text, skill)) {
       return text;
     }
   }
@@ -433,9 +650,11 @@ export function reconcilePrepWithEvaluation(params: {
 }): PreparationPlan {
   const { plan, evaluation, sessionId, evaluatedAt = new Date().toISOString() } = params;
 
+  // Exclude question_asked from weaknessTexts: interviewer questions must never
+  // independently mark a skill as needs_work when candidate answer evidence is absent.
   const weaknessTexts = [
     ...evaluation.exposed_weaknesses,
-    ...evaluation.actionable_drills.map((d) => `${d.question_asked}: ${d.critique}`),
+    ...evaluation.actionable_drills.map((d) => d.critique),
   ];
   const strengthTexts = evaluation.verified_strengths;
 
@@ -443,18 +662,33 @@ export function reconcilePrepWithEvaluation(params: {
     const targetSkills = parseTargetSkills(drill.target_skill);
 
     if (targetSkills.length > 0) {
-      // 1. Check if ANY required target skill is flagged in exposed_weaknesses / actionable_drills
+      // Evaluate each target skill independently across weaknesses and strengths
       const weaknessHits: Array<{ skill: string; text: string }> = [];
+      const strengthHits: Array<{ skill: string; text: string }> = [];
+      const missingStrengths: string[] = [];
+
       for (const skill of targetSkills) {
-        const hit = findTokenMatchInTexts(weaknessTexts, skill);
-        if (hit) weaknessHits.push({ skill, text: hit });
+        const wHit = findTokenMatchInTexts(weaknessTexts, skill);
+        if (wHit) {
+          weaknessHits.push({ skill, text: wHit });
+        }
+        const sHit = findTokenMatchInTexts(strengthTexts, skill);
+        if (sHit && !wHit) {
+          strengthHits.push({ skill, text: sHit });
+        } else if (!sHit) {
+          missingStrengths.push(skill);
+        }
       }
 
       if (weaknessHits.length > 0) {
+        const demonstratedNote =
+          strengthHits.length > 0
+            ? `Demonstrated: ${strengthHits.map((s) => s.skill).join(', ')}. `
+            : '';
         const summary =
           targetSkills.length === 1
             ? weaknessHits[0].text
-            : `Weakness exposed for ${weaknessHits.map((w) => w.skill).join(', ')}: ${weaknessHits[0].text}`;
+            : `${demonstratedNote}Weakness exposed for ${weaknessHits.map((w) => w.skill).join(', ')}: ${weaknessHits[0].text}`;
         return {
           ...drill,
           competency_status: 'needs_work',
@@ -462,18 +696,6 @@ export function reconcilePrepWithEvaluation(params: {
           evidence_summary: summary,
           last_evaluated_at: evaluatedAt,
         };
-      }
-
-      // 2. Check verified_strengths per atomic target skill
-      const strengthHits: Array<{ skill: string; text: string }> = [];
-      const missingStrengths: string[] = [];
-      for (const skill of targetSkills) {
-        const hit = findTokenMatchInTexts(strengthTexts, skill);
-        if (hit) {
-          strengthHits.push({ skill, text: hit });
-        } else {
-          missingStrengths.push(skill);
-        }
       }
 
       if (strengthHits.length === targetSkills.length) {
@@ -560,7 +782,6 @@ export function adaptPreparationPlan(params: {
     evaluatedAt,
   });
 
-  const existingTokens = reconciled.drills.flatMap(getDrillMatchTokens);
   const newDrills: PreparationDrill[] = [...reconciled.drills];
 
   for (let i = 0; i < evaluation.exposed_weaknesses.length; i++) {
@@ -568,10 +789,7 @@ export function adaptPreparationPlan(params: {
     const weakness = evaluation.exposed_weaknesses[i].trim();
     if (!weakness) continue;
 
-    const alreadyCovered = existingTokens.some((tok) =>
-      containsSkillToken(weakness, tok)
-    );
-    if (alreadyCovered) continue;
+    if (isWeaknessCoveredByExistingDrills(weakness, newDrills)) continue;
 
     const matchingAction = evaluation.actionable_drills.find((ad) =>
       weakness

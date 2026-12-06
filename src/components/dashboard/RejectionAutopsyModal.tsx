@@ -1,6 +1,9 @@
 'use client';
 
 import { useState } from 'react';
+import type { AutopsyResult } from '@/lib/schemas/autopsy';
+
+export type { AutopsyResult };
 
 const STAGES = [
   { value: 'resume_screen', label: 'Resume Screen / ATS Filter' },
@@ -9,14 +12,6 @@ const STAGES = [
   { value: 'founder_culture', label: 'Founder / Final Round' },
   { value: 'ghosted', label: 'No Reply / Ghosted After Applying' },
 ] as const;
-
-export interface AutopsyResult {
-  primary_failure_driver: string;
-  root_cause_summary: string;
-  evidence_points: string[];
-  carry_over_weak_areas: string[];
-  next_arena_drill_focus: string;
-}
 
 export function RejectionAutopsyModal({
   application,

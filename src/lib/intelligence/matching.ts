@@ -91,7 +91,47 @@ function parseExperienceYearsRange(rangeStr: string | null): { min: number; max:
   return null;
 }
 
-function estimateCandidateYears(profile: CandidateProfile): {
+function parseDateToMonthIndex(raw: string | null | undefined, isEndDate = false): number | null {
+  if (!raw || !raw.trim()) {
+    if (!isEndDate) return null;
+    const now = new Date();
+    return now.getUTCFullYear() * 12 + now.getUTCMonth();
+  }
+
+  const trimmed = raw.trim();
+  if (/^(?:present|current|now|ongoing)$/i.test(trimmed)) {
+    const now = new Date();
+    return now.getUTCFullYear() * 12 + now.getUTCMonth();
+  }
+
+  // Handle YYYY-MM or YYYY-MM-DD deterministically without timezone shift
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    if (month >= 1 && month <= 12) {
+      return year * 12 + (month - 1);
+    }
+    return null;
+  }
+
+  // Handle bare year YYYY
+  const yearOnlyMatch = trimmed.match(/^(\d{4})$/);
+  if (yearOnlyMatch) {
+    return Number(yearOnlyMatch[1]) * 12;
+  }
+
+  // Handle natural formats like "May 2024", "January 2022"
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isNaN(parsedMs)) {
+    const d = new Date(parsedMs);
+    return d.getUTCFullYear() * 12 + d.getUTCMonth();
+  }
+
+  return null;
+}
+
+export function estimateCandidateYears(profile: CandidateProfile): {
   years: number | null;
   hasUnclearDates: boolean;
 } {
@@ -99,40 +139,74 @@ function estimateCandidateYears(profile: CandidateProfile): {
     return { years: 0, hasUnclearDates: false };
   }
 
-  let totalMonths = 0;
+  const datedIntervals: Array<{ start: number; end: number; weight: number }> = [];
+  const seenUndatedKeys = new Set<string>();
+  let undatedMonths = 0;
   let hasUnclearDates = false;
 
   for (const exp of profile.experience) {
     const factor = exp.employment_type === 'internship' ? 0.5 : 1.0;
 
-    if (exp.duration) {
-      const yrMatch = exp.duration.match(/(\d+(?:\.\d+)?)\s*(?:yrs?|years?)/i);
-      const moMatch = exp.duration.match(/(\d+(?:\.\d+)?)\s*(?:mos?|months?)/i);
-      if (yrMatch) {
-        totalMonths += Number(yrMatch[1]) * 12 * factor;
-        continue;
-      }
-      if (moMatch) {
-        totalMonths += Number(moMatch[1]) * factor;
+    if (exp.start_date) {
+      const startMonth = parseDateToMonthIndex(exp.start_date, false);
+      const endMonth = parseDateToMonthIndex(exp.end_date, true);
+      if (startMonth !== null && endMonth !== null && endMonth >= startMonth) {
+        const normalizedEnd = endMonth === startMonth ? startMonth + 1 : endMonth;
+        datedIntervals.push({ start: startMonth, end: normalizedEnd, weight: factor });
         continue;
       }
     }
 
-    if (exp.start_date) {
-      const startMs = Date.parse(exp.start_date);
-      const endMs =
-        !exp.end_date || /present|current|now/i.test(exp.end_date)
-          ? Date.now()
-          : Date.parse(exp.end_date);
-      if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs) {
-        const months = Math.max(1, Math.round((endMs - startMs) / (1000 * 60 * 60 * 24 * 30.4)));
-        totalMonths += months * factor;
+    if (exp.duration) {
+      const yrMatch = exp.duration.match(/(\d+(?:\.\d+)?)\s*(?:yrs?|years?)/i);
+      const moMatch = exp.duration.match(/(\d+(?:\.\d+)?)\s*(?:mos?|months?)/i);
+      const rawMonths = yrMatch
+        ? Number(yrMatch[1]) * 12
+        : moMatch
+        ? Number(moMatch[1])
+        : null;
+      if (rawMonths !== null && rawMonths > 0) {
+        const dedupKey = [
+          (exp.company ?? '').trim().toLowerCase(),
+          (exp.role ?? '').trim().toLowerCase(),
+          exp.duration.trim().toLowerCase(),
+          exp.employment_type ?? '',
+        ].join('|');
+        if (!seenUndatedKeys.has(dedupKey)) {
+          seenUndatedKeys.add(dedupKey);
+          undatedMonths += rawMonths * factor;
+        }
         continue;
       }
     }
 
     hasUnclearDates = true;
   }
+
+  // Sort intervals chronologically and merge/sweep overlapping & adjacent ranges
+  datedIntervals.sort((a, b) => a.start - b.start || a.end - b.end);
+  let datedMonths = 0;
+  if (datedIntervals.length > 0) {
+    const boundaries = Array.from(
+      new Set(datedIntervals.flatMap((iv) => [iv.start, iv.end]))
+    ).sort((a, b) => a - b);
+
+    for (let i = 0; i < boundaries.length - 1; i++) {
+      const segStart = boundaries[i];
+      const segEnd = boundaries[i + 1];
+      let maxWeight = 0;
+      for (const iv of datedIntervals) {
+        if (iv.start <= segStart && iv.end >= segEnd && iv.weight > maxWeight) {
+          maxWeight = iv.weight;
+        }
+      }
+      if (maxWeight > 0) {
+        datedMonths += (segEnd - segStart) * maxWeight;
+      }
+    }
+  }
+
+  const totalMonths = datedMonths + undatedMonths;
 
   if (totalMonths === 0 && hasUnclearDates) {
     return { years: null, hasUnclearDates: true };
@@ -141,17 +215,20 @@ function estimateCandidateYears(profile: CandidateProfile): {
   return { years: Number((totalMonths / 12).toFixed(2)), hasUnclearDates };
 }
 
+type ScoreScale = 'gpa4' | 'cgpa10' | 'pct100' | 'ambiguous';
+
+function detectExplicitScale(raw: string): ScoreScale | null {
+  if (/\/\s*4(?:\.0+)?\b|\bout\s+of\s+4(?:\.0+)?\b/i.test(raw)) return 'gpa4';
+  if (/cgpa|\/\s*10(?:\.0+)?\b|\bout\s+of\s+10(?:\.0+)?\b/i.test(raw)) return 'cgpa10';
+  if (/%|\/\s*100\b|\bout\s+of\s+100\b/i.test(raw)) return 'pct100';
+  return null;
+}
+
 function parseCandidateScoreWithScale(
   userBaseline?: UserProfile | null,
   profile?: CandidateProfile
-): { value: number; scale: 'cgpa10' | 'pct100' } | null {
-  if (userBaseline?.aggregate_pct != null) {
-    const val = Number(userBaseline.aggregate_pct);
-    if (!Number.isNaN(val)) {
-      return { value: val, scale: val <= 10 ? 'cgpa10' : 'pct100' };
-    }
-  }
-
+): { value: number; scale: ScoreScale } | null {
+  let explicitEduScale: ScoreScale | null = null;
   for (const edu of profile?.education ?? []) {
     if (!edu.score) continue;
     const raw = edu.score.trim();
@@ -159,15 +236,47 @@ function parseCandidateScoreWithScale(
     if (!numMatch) continue;
     const val = Number(numMatch[1]);
     if (Number.isNaN(val)) continue;
-    if (/cgpa|\/\s*10\b/i.test(raw) || val <= 10) {
+    const explicit = detectExplicitScale(raw);
+    if (explicit) {
+      explicitEduScale = explicit;
+      return { value: val, scale: explicit };
+    }
+    if (val > 10) {
+      return { value: val, scale: 'pct100' };
+    }
+    if (val > 4 && val <= 10) {
       return { value: val, scale: 'cgpa10' };
     }
-    if (/%|\/\s*100\b/i.test(raw) || val > 10) {
-      return { value: val, scale: 'pct100' };
+    // <= 4.0 without explicit /4, /10, cgpa, or % is ambiguous
+    return { value: val, scale: 'ambiguous' };
+  }
+
+  if (userBaseline?.aggregate_pct != null) {
+    const val = Number(userBaseline.aggregate_pct);
+    if (!Number.isNaN(val)) {
+      if (explicitEduScale) return { value: val, scale: explicitEduScale };
+      if (val > 10) return { value: val, scale: 'pct100' };
+      if (val > 4) return { value: val, scale: 'cgpa10' };
+      return { value: val, scale: 'ambiguous' };
     }
   }
 
   return null;
+}
+
+function resolveJdScoreScale(jobSpec: JobSpec): ScoreScale {
+  if (jobSpec.min_cgpa == null) return 'ambiguous';
+  const contextText = [
+    ...(jobSpec.eligibility_restrictions ?? []),
+    ...(jobSpec.evidence_excerpts ?? []).map((e) => e.excerpt),
+    ...(jobSpec.required_qualifications ?? []),
+  ].join(' ');
+  const explicit = detectExplicitScale(contextText);
+  if (explicit) return explicit;
+  if (jobSpec.min_cgpa > 10) return 'pct100';
+  if (jobSpec.min_cgpa > 4) return 'cgpa10';
+  // <= 4.0 without explicit scale indicator cannot safely assume 4.0 vs 10.0
+  return 'ambiguous';
 }
 
 function evaluateEligibility(
@@ -219,17 +328,9 @@ function evaluateEligibility(
             : `Graduation year ${candidateGradYear} is outside ${reqText}.`,
       });
     }
-  } else {
-    conditions.push({
-      condition: 'grad_year',
-      status: 'unknown',
-      jd_requirement: null,
-      candidate_value: candidateGradYear != null ? String(candidateGradYear) : null,
-      reason: 'No graduation year restriction stated in JD.',
-    });
   }
 
-  // 2. Experience requirements
+  // 2. Experience requirements (only evaluate when JD states a numeric range)
   const parsedExpRange = parseExperienceYearsRange(jobSpec.experience_range);
   const candExp = estimateCandidateYears(profile);
   if (parsedExpRange) {
@@ -241,15 +342,7 @@ function evaluateEligibility(
         candidate_value: null,
         reason: 'Candidate experience dates are unclear; cannot verify against JD requirement.',
       });
-    } else if (candExp.years >= parsedExpRange.min) {
-      conditions.push({
-        condition: 'experience',
-        status: 'eligible',
-        jd_requirement: jobSpec.experience_range,
-        candidate_value: `${candExp.years} yrs`,
-        reason: `Estimated ${candExp.years} yrs meets minimum ${parsedExpRange.min} yr(s).`,
-      });
-    } else {
+    } else if (candExp.years < parsedExpRange.min) {
       conditions.push({
         condition: 'experience',
         status: 'ineligible',
@@ -257,20 +350,28 @@ function evaluateEligibility(
         candidate_value: `${candExp.years} yrs`,
         reason: `Estimated ${candExp.years} yrs is below required ${parsedExpRange.min} yr(s).`,
       });
+    } else if (parsedExpRange.max != null && candExp.years > parsedExpRange.max) {
+      conditions.push({
+        condition: 'experience',
+        status: 'ineligible',
+        jd_requirement: jobSpec.experience_range,
+        candidate_value: `${candExp.years} yrs`,
+        reason: `Estimated ${candExp.years} yrs exceeds maximum ${parsedExpRange.max} yr(s).`,
+      });
+    } else {
+      conditions.push({
+        condition: 'experience',
+        status: 'eligible',
+        jd_requirement: jobSpec.experience_range,
+        candidate_value: `${candExp.years} yrs`,
+        reason: `Estimated ${candExp.years} yrs satisfies ${jobSpec.experience_range}.`,
+      });
     }
-  } else {
-    conditions.push({
-      condition: 'experience',
-      status: 'unknown',
-      jd_requirement: jobSpec.experience_range,
-      candidate_value: candExp.years !== null ? `${candExp.years} yrs` : null,
-      reason: 'JD does not state a numeric experience requirement.',
-    });
   }
 
-  // 3. CGPA / Aggregate
+  // 3. CGPA / Aggregate (only evaluate when JD states min_cgpa)
   if (jobSpec.min_cgpa != null) {
-    const jdScale = jobSpec.min_cgpa <= 10 ? 'cgpa10' : 'pct100';
+    const jdScale = resolveJdScoreScale(jobSpec);
     const candScore = parseCandidateScoreWithScale(userBaseline, profile);
     if (!candScore) {
       conditions.push({
@@ -280,12 +381,20 @@ function evaluateEligibility(
         candidate_value: null,
         reason: 'JD specifies a minimum academic score, but candidate score is missing.',
       });
+    } else if (jdScale === 'ambiguous' || candScore.scale === 'ambiguous') {
+      conditions.push({
+        condition: 'cgpa',
+        status: 'unknown',
+        jd_requirement: String(jobSpec.min_cgpa),
+        candidate_value: String(candScore.value),
+        reason: 'Academic score scale is ambiguous; cannot compare without explicit scale.',
+      });
     } else if (candScore.scale !== jdScale) {
       conditions.push({
         condition: 'cgpa',
         status: 'unknown',
-        jd_requirement: `${jobSpec.min_cgpa} (${jdScale === 'cgpa10' ? 'CGPA' : '%'})`,
-        candidate_value: `${candScore.value} (${candScore.scale === 'cgpa10' ? 'CGPA' : '%'})`,
+        jd_requirement: `${jobSpec.min_cgpa} (${jdScale})`,
+        candidate_value: `${candScore.value} (${candScore.scale})`,
         reason: 'CGPA and percentage scales differ; cannot compare without explicit university conversion.',
       });
     } else {
@@ -300,17 +409,9 @@ function evaluateEligibility(
             : `Score ${candScore.value} is below minimum ${jobSpec.min_cgpa}.`,
       });
     }
-  } else {
-    conditions.push({
-      condition: 'cgpa',
-      status: 'unknown',
-      jd_requirement: null,
-      candidate_value: null,
-      reason: 'No CGPA or percentage cutoff stated in JD.',
-    });
   }
 
-  // 4. Backlogs
+  // 4. Backlogs (only evaluate when JD requires zero backlogs)
   if (jobSpec.zero_backlogs_required) {
     const backlogs = userBaseline?.active_backlogs;
     if (backlogs == null) {
@@ -333,14 +434,6 @@ function evaluateEligibility(
             : `Candidate has ${backlogs} active backlog(s).`,
       });
     }
-  } else {
-    conditions.push({
-      condition: 'backlogs',
-      status: 'unknown',
-      jd_requirement: null,
-      candidate_value: userBaseline?.active_backlogs != null ? String(userBaseline.active_backlogs) : null,
-      reason: 'No backlog restriction stated in JD.',
-    });
   }
 
   // 5. Location & employment type
@@ -389,15 +482,92 @@ function evaluateEligibility(
     });
   }
 
-  const overall: 'eligible' | 'ineligible' | 'unknown' = conditions.some(
-    (c) => c.status === 'ineligible'
-  )
-    ? 'ineligible'
-    : conditions.every((c) => c.status === 'eligible')
-    ? 'eligible'
-    : 'unknown';
+  const overall: 'eligible' | 'ineligible' | 'unknown' =
+    conditions.length === 0
+      ? 'eligible'
+      : conditions.some((c) => c.status === 'ineligible')
+      ? 'ineligible'
+      : conditions.every((c) => c.status === 'eligible')
+      ? 'eligible'
+      : 'unknown';
 
   return { overall, conditions };
+}
+
+const DEGREE_LEVEL_PATTERNS: Array<{ level: number; regex: RegExp }> = [
+  { level: 4, regex: /\b(?:phd|ph\.d\.?|doctorate|doctoral|d\.phil\.?)\b/i },
+  {
+    level: 3,
+    regex: /\b(?:master'?s?|m\.?s\.?|m\.?sc\.?|m\.?tech\.?|m\.?e\.?|mba|mca|graduate\s+degree)\b/i,
+  },
+  {
+    level: 2,
+    regex: /\b(?:bachelor'?s?|b\.?s\.?|b\.?sc\.?|b\.?e\.?|b\.?tech\.?|b\.?a\.?|undergraduate)\b/i,
+  },
+  { level: 1, regex: /\b(?:diploma|associate'?s?|a\.?s\.?|a\.?a\.?)\b/i },
+];
+
+const GENERIC_DEGREE_WORDS = new Set([
+  'phd', 'doctorate', 'doctoral', 'master', 'masters', 'mtech', 'mba', 'mca',
+  'bachelor', 'bachelors', 'btech', 'diploma', 'associate', 'degree', 'science',
+  'engineering', 'technology', 'arts', 'honors', 'hons', 'with', 'from', 'and',
+  'or', 'equivalent', 'related', 'field', 'discipline', 'minimum', 'required',
+]);
+
+function getDegreeLevel(text: string): number | null {
+  for (const entry of DEGREE_LEVEL_PATTERNS) {
+    if (entry.regex.test(text)) {
+      return entry.level;
+    }
+  }
+  return null;
+}
+
+function getCandidateHighestDegreeLevel(profile: CandidateProfile): number | null {
+  let maxLevel: number | null = null;
+  for (const edu of profile.education ?? []) {
+    const level = getDegreeLevel(`${edu.degree} ${edu.branch ?? ''}`);
+    if (level !== null && (maxLevel === null || level > maxLevel)) {
+      maxLevel = level;
+    }
+  }
+  return maxLevel;
+}
+
+function isQualificationMatched(
+  target: string,
+  profile: CandidateProfile,
+  candQualCorpus: string
+): boolean {
+  const reqLevel = getDegreeLevel(target);
+  if (reqLevel !== null) {
+    const candLevel = getCandidateHighestDegreeLevel(profile);
+    if (candLevel === null || candLevel < reqLevel) {
+      return false;
+    }
+    const subjectTokens = target
+      .toLowerCase()
+      .split(/[^a-z0-9+.#]+/)
+      .filter((w) => w.length >= 3 && !GENERIC_DEGREE_WORDS.has(w));
+    if (subjectTokens.length === 0) {
+      return true;
+    }
+    const subjectHits = subjectTokens.filter((tok) =>
+      containsSkillToken(candQualCorpus, tok)
+    ).length;
+    return subjectHits >= Math.min(subjectTokens.length, 2) || subjectHits / subjectTokens.length >= 0.5;
+  }
+
+  const tokens = target
+    .toLowerCase()
+    .split(/[^a-z0-9+.#]+/)
+    .filter((w) => w.length >= 3 && !GENERIC_DEGREE_WORDS.has(w));
+  if (tokens.length === 0) return false;
+  if (tokens.length === 1) {
+    return containsSkillToken(candQualCorpus, tokens[0]);
+  }
+  const hits = tokens.filter((tok) => containsSkillToken(candQualCorpus, tok)).length;
+  return hits >= 2 || hits / tokens.length >= 0.6;
 }
 
 export function evaluateCandidateJobMatch(input: MatchingInput): MatchAnalysis {
@@ -530,10 +700,7 @@ export function evaluateCandidateJobMatch(input: MatchingInput): MatchAnalysis {
     };
   };
 
-  const requiredInput =
-    jobSpec.required_skills.length > 0
-      ? jobSpec.required_skills
-      : jobSpec.tools_and_technologies;
+  const requiredInput = jobSpec.required_skills;
 
   const skillMatches: MatchAnalysis['skill_matches'] = [];
   const matchedRequired: string[] = [];
@@ -591,28 +758,44 @@ export function evaluateCandidateJobMatch(input: MatchingInput): MatchAnalysis {
   const allWorkText = [...workEntries, ...projectEntries].map((e) => e.text).join(' ');
   const respList = jobSpec.responsibilities ?? [];
   const hasAnyWork = workEntries.length > 0 || projectEntries.length > 0;
+  const parsedExpRange = parseExperienceYearsRange(jobSpec.experience_range);
+  const candExp = estimateCandidateYears(profile);
 
   let expScore: number | null = null;
   let expSummary = 'JD does not state responsibilities or experience requirements.';
 
-  if (respList.length > 0 || jobSpec.experience_range) {
-    if (!hasAnyWork) {
+  if (respList.length > 0 || parsedExpRange) {
+    if (!hasAnyWork && !parsedExpRange) {
       expScore = 0;
       expSummary = 'Candidate has no recorded work experience or projects for target responsibilities.';
-    } else {
-      let respScore = 50;
-      if (respList.length > 0) {
-        const matchedResp = respList.filter((resp) => {
-          const keywords = resp
-            .toLowerCase()
-            .split(/[^a-z0-9+.#]+/)
-            .filter((w) => w.length >= 4);
-          if (keywords.length === 0) return false;
-          const hits = keywords.filter((kw) => containsSkillToken(allWorkText, kw)).length;
-          return hits >= Math.min(2, keywords.length);
-        }).length;
-        respScore = Math.round((matchedResp / respList.length) * 100);
+    } else if (!hasAnyWork && parsedExpRange) {
+      expScore = 0;
+      expSummary = `Candidate has no recorded experience against required ${jobSpec.experience_range}.`;
+    } else if (respList.length === 0 && parsedExpRange) {
+      if (candExp.years === null) {
+        expScore = null;
+        expSummary = `Experience dates unclear; cannot verify against ${jobSpec.experience_range}.`;
+      } else if (candExp.years < parsedExpRange.min) {
+        expScore = Math.max(0, Math.round((candExp.years / parsedExpRange.min) * 100));
+        expSummary = `Estimated ${candExp.years} yrs is below required ${parsedExpRange.min} yr(s).`;
+      } else if (parsedExpRange.max != null && candExp.years > parsedExpRange.max) {
+        expScore = Math.max(40, 100 - Math.round((candExp.years - parsedExpRange.max) * 10));
+        expSummary = `Estimated ${candExp.years} yrs exceeds stated maximum ${parsedExpRange.max} yr(s).`;
+      } else {
+        expScore = 100;
+        expSummary = `Estimated ${candExp.years} yrs satisfies ${jobSpec.experience_range}.`;
       }
+    } else {
+      const matchedResp = respList.filter((resp) => {
+        const keywords = resp
+          .toLowerCase()
+          .split(/[^a-z0-9+.#]+/)
+          .filter((w) => w.length >= 4);
+        if (keywords.length === 0) return false;
+        const hits = keywords.filter((kw) => containsSkillToken(allWorkText, kw)).length;
+        return hits >= Math.min(2, keywords.length);
+      }).length;
+      const respScore = Math.round((matchedResp / respList.length) * 100);
 
       const proofBonus = [...workEntries, ...projectEntries].some((e) =>
         /\b\d+([.,]\d+)?\s*(%|x|ms|s|users|requests|k|mb|gb)\b/i.test(e.text)
@@ -620,8 +803,21 @@ export function evaluateCandidateJobMatch(input: MatchingInput): MatchAnalysis {
         ? 15
         : 0;
 
-      expScore = Math.min(100, Math.round(respScore * 0.85 + proofBonus));
-      expSummary = `Evaluated ${workEntries.length} experience(s) and ${projectEntries.length} project(s) against ${respList.length} stated responsibilities.`;
+      let computedExpScore = Math.min(100, Math.round(respScore * 0.85 + proofBonus));
+      if (parsedExpRange && candExp.years !== null) {
+        if (candExp.years < parsedExpRange.min) {
+          const ratio = candExp.years / parsedExpRange.min;
+          const scaled = Math.round(computedExpScore * (0.35 + 0.65 * ratio));
+          computedExpScore = ratio < 0.5 ? Math.min(scaled, Math.round(ratio * 100)) : scaled;
+        } else if (parsedExpRange.max != null && candExp.years > parsedExpRange.max) {
+          computedExpScore = Math.max(
+            40,
+            computedExpScore - Math.round((candExp.years - parsedExpRange.max) * 10)
+          );
+        }
+      }
+      expScore = computedExpScore;
+      expSummary = `Evaluated ${workEntries.length} experience(s) and ${projectEntries.length} project(s) against ${respList.length} stated responsibilities${parsedExpRange ? ` (${jobSpec.experience_range})` : ''}.`;
     }
   }
 
@@ -644,13 +840,7 @@ export function evaluateCandidateJobMatch(input: MatchingInput): MatchAnalysis {
   if (qualTargets.length > 0) {
     let matchedCount = 0;
     for (const q of qualTargets) {
-      const tokens = q
-        .toLowerCase()
-        .split(/[^a-z0-9+.#]+/)
-        .filter((w) => w.length >= 3);
-      const isMatched =
-        tokens.length > 0 &&
-        tokens.some((tok) => containsSkillToken(candQualCorpus, tok));
+      const isMatched = isQualificationMatched(q, profile, candQualCorpus);
       if (isMatched) {
         matchedCount += 1;
       } else if (jobSpec.required_qualifications.includes(q)) {
@@ -699,17 +889,22 @@ export function evaluateCandidateJobMatch(input: MatchingInput): MatchAnalysis {
     }
   }
 
+  // Eligibility (evaluated before score_band so confirmed ineligibility is never concealed as 'strong')
+  const eligibility = evaluateEligibility(profile, jobSpec, userBaseline);
+
   const scoreBand: MatchAnalysis['score_band'] =
     overallScore === null
       ? 'insufficient_data'
+      : eligibility.overall === 'ineligible'
+      ? overallScore >= 50
+        ? 'fair'
+        : 'weak'
       : overallScore >= 75
       ? 'strong'
       : overallScore >= 50
       ? 'fair'
       : 'weak';
 
-  // Eligibility
-  const eligibility = evaluateEligibility(profile, jobSpec, userBaseline);
   const experienceGaps = eligibility.conditions
     .filter((c) => c.condition === 'experience' && c.status === 'ineligible')
     .map((c) => c.reason);

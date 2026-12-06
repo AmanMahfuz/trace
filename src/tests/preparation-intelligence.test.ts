@@ -12,10 +12,12 @@ import {
   adaptPreparationPlan,
   buildPreparationContext,
   generatePreparationPlan,
+  groundSourceRequirement,
   isGenericFillerDrill,
   parseTargetSkills,
   reconcilePrepWithEvaluation,
   recordDrillPractice,
+  sanitizeCandidateEvidence,
 } from '@/lib/intelligence/preparation';
 
 const mockGenerateJSON = vi.fn();
@@ -704,5 +706,459 @@ describe('Phase 4A Preparation Intelligence Engine', () => {
       sessionId: 'sess-collision',
     });
     expect(collisionRes.drills[0].competency_status).toBe('untested');
+  });
+
+  // Phase 6B.5 Regression Tests
+  it('Phase 6B.5: ignores interviewer question_asked when reconciling weaknesses while preserving critique & strength grounding', () => {
+    const plan: PreparationPlan = {
+      version: 1,
+      application_id: 'app-6b5-1',
+      generated_at: '2026-12-06T00:00:00.000Z',
+      source_requirements: ['TypeScript', 'Redis', 'PostgreSQL'],
+      drills: [
+        {
+          id: 'drill-ts',
+          title: 'TypeScript Type Guards',
+          target_skill: 'TypeScript',
+          target_claim: null,
+          source_requirement: 'TypeScript',
+          source_candidate_evidence: null,
+          reason: 'Verify TS narrowing',
+          task_description: 'Write exhaustive type guards.',
+          expected_demonstration: 'Discriminated union narrowing.',
+          evaluation_criteria: ['Exhaustiveness'],
+          practice_status: 'submitted',
+          competency_status: 'untested',
+          user_attempt_note: 'Practised type guards',
+          artifact_url: null,
+          verified_by_session_id: null,
+          evidence_summary: null,
+          evaluation_feedback: null,
+          last_evaluated_at: null,
+        },
+        {
+          id: 'drill-redis',
+          title: 'Redis Eviction',
+          target_skill: 'Redis',
+          target_claim: null,
+          source_requirement: 'Redis',
+          source_candidate_evidence: null,
+          reason: 'Verify Redis',
+          task_description: 'Explain LRU vs LFU.',
+          expected_demonstration: 'Concrete eviction policy tradeoffs.',
+          evaluation_criteria: ['Eviction policies'],
+          practice_status: 'not_started',
+          competency_status: 'untested',
+          user_attempt_note: null,
+          artifact_url: null,
+          verified_by_session_id: null,
+          evidence_summary: null,
+          evaluation_feedback: null,
+          last_evaluated_at: null,
+        },
+        {
+          id: 'drill-pg',
+          title: 'PostgreSQL Indexing',
+          target_skill: 'PostgreSQL',
+          target_claim: null,
+          source_requirement: 'PostgreSQL',
+          source_candidate_evidence: null,
+          reason: 'Verify PG',
+          task_description: 'Explain composite indexes.',
+          expected_demonstration: 'EXPLAIN ANALYZE plan.',
+          evaluation_criteria: ['Selectivity'],
+          practice_status: 'submitted',
+          competency_status: 'untested',
+          user_attempt_note: null,
+          artifact_url: null,
+          verified_by_session_id: null,
+          evidence_summary: null,
+          evaluation_feedback: null,
+          last_evaluated_at: null,
+        },
+      ],
+      overall_progress: {
+        total_drills: 3,
+        practiced_count: 0,
+        submitted_count: 2,
+        demonstrated_count: 0,
+        needs_work_count: 0,
+        untested_count: 3,
+        needs_reassessment_count: 0,
+      },
+      status_note: null,
+    };
+
+    const reconciled = reconcilePrepWithEvaluation({
+      plan,
+      evaluation: {
+        overall_score: 72,
+        claim_defense_score: 75,
+        gap_handling_score: 65,
+        verified_strengths: ['Clearly explained PostgreSQL composite indexing.'],
+        exposed_weaknesses: [],
+        actionable_drills: [
+          {
+            question_asked: 'How do you type Redis clients in TypeScript?',
+            critique: 'Candidate gave a weak answer on Redis eviction policies.',
+            stronger_framing: 'Explain LRU vs LFU.',
+          },
+        ],
+      },
+      sessionId: 'sess-6b5-q',
+    });
+
+    // TypeScript appeared only in question_asked -> remains untested
+    expect(reconciled.drills.find((d) => d.id === 'drill-ts')?.competency_status).toBe('untested');
+    // Redis appeared in critique -> needs_work
+    expect(reconciled.drills.find((d) => d.id === 'drill-redis')?.competency_status).toBe('needs_work');
+    // PostgreSQL appeared in verified_strengths -> demonstrated
+    expect(reconciled.drills.find((d) => d.id === 'drill-pg')?.competency_status).toBe('demonstrated');
+  });
+
+  it('Phase 6B.5: strengthens sanitizeCandidateEvidence against generic 1-word overlap while preserving technical phrases and punctuation variance', () => {
+    const corpus =
+      'Built TypeScript REST APIs backed by PostgreSQL serving 12k RPM. Wrote C++ bindings and Go, gRPC microservices.';
+
+    // Generic 1-word overlap rejected
+    expect(sanitizeCandidateEvidence('Worked on team project', corpus)).toBeNull();
+    // Fabricated claim sharing 1 word ("TypeScript") rejected
+    expect(
+      sanitizeCandidateEvidence(
+        'Led 40 engineers at Google building TypeScript compiler infrastructure',
+        corpus
+      )
+    ).toBeNull();
+
+    // Meaningful multi-word technical evidence accepted
+    expect(
+      sanitizeCandidateEvidence('Built TypeScript REST APIs backed by PostgreSQL', corpus)
+    ).toBe('Built TypeScript REST APIs backed by PostgreSQL');
+
+    // Punctuation & whitespace variation accepted
+    expect(
+      sanitizeCandidateEvidence('  Built   TypeScript, REST APIs! (PostgreSQL)  ', corpus)
+    ).toBe('Built   TypeScript, REST APIs! (PostgreSQL)');
+
+    // Short distinctive technical skills accepted
+    expect(sanitizeCandidateEvidence('C++', corpus)).toBe('C++');
+    expect(sanitizeCandidateEvidence('Go, gRPC', corpus)).toBe('Go, gRPC');
+  });
+
+  it('Phase 6B.5: parses slash-separated multi-skill targets while preserving CI/CD and isolating independent skill evaluations', () => {
+    expect(parseTargetSkills('Docker/Kubernetes')).toEqual(['Docker', 'Kubernetes']);
+    expect(parseTargetSkills('TypeScript / React')).toEqual(['TypeScript', 'React']);
+    expect(parseTargetSkills('CI/CD')).toEqual(['CI/CD']);
+    expect(parseTargetSkills('CI/CD, Docker / Kubernetes')).toEqual([
+      'CI/CD',
+      'Docker',
+      'Kubernetes',
+    ]);
+
+    const multiPlan: PreparationPlan = {
+      version: 1,
+      application_id: 'app-6b5-2',
+      generated_at: '2026-12-06T00:00:00.000Z',
+      source_requirements: ['Docker', 'Kubernetes'],
+      drills: [
+        {
+          id: 'drill-docker',
+          title: 'Docker Builds',
+          target_skill: 'Docker',
+          target_claim: null,
+          source_requirement: 'Docker',
+          source_candidate_evidence: null,
+          reason: 'Verify Docker',
+          task_description: 'Explain multi-stage Dockerfiles.',
+          expected_demonstration: 'Layer caching explanation.',
+          evaluation_criteria: ['Layer caching'],
+          practice_status: 'submitted',
+          competency_status: 'demonstrated',
+          user_attempt_note: 'My note',
+          artifact_url: 'https://example.com/docker',
+          verified_by_session_id: 'sess-prev',
+          evidence_summary: 'Demonstrated Docker multi-stage builds.',
+          evaluation_feedback: null,
+          last_evaluated_at: '2026-12-05T00:00:00.000Z',
+        },
+        {
+          id: 'drill-k8s',
+          title: 'Kubernetes Pods',
+          target_skill: 'Kubernetes',
+          target_claim: null,
+          source_requirement: 'Kubernetes',
+          source_candidate_evidence: null,
+          reason: 'Verify K8s',
+          task_description: 'Explain readiness probes.',
+          expected_demonstration: 'Probe config.',
+          evaluation_criteria: ['Probes'],
+          practice_status: 'not_started',
+          competency_status: 'untested',
+          user_attempt_note: null,
+          artifact_url: null,
+          verified_by_session_id: null,
+          evidence_summary: null,
+          evaluation_feedback: null,
+          last_evaluated_at: null,
+        },
+        {
+          id: 'drill-dk',
+          title: 'Docker / Kubernetes',
+          target_skill: 'Docker/Kubernetes',
+          target_claim: null,
+          source_requirement: 'Docker/Kubernetes',
+          source_candidate_evidence: null,
+          reason: 'Verify both',
+          task_description: 'Containerize and deploy.',
+          expected_demonstration: 'Deployment manifest.',
+          evaluation_criteria: ['Dockerfile', 'Deployment'],
+          practice_status: 'not_started',
+          competency_status: 'untested',
+          user_attempt_note: null,
+          artifact_url: null,
+          verified_by_session_id: null,
+          evidence_summary: null,
+          evaluation_feedback: null,
+          last_evaluated_at: null,
+        },
+      ],
+      overall_progress: {
+        total_drills: 3,
+        practiced_count: 0,
+        submitted_count: 1,
+        demonstrated_count: 1,
+        needs_work_count: 0,
+        untested_count: 2,
+        needs_reassessment_count: 0,
+      },
+      status_note: null,
+    };
+
+    // User marking practiced/submitted does not establish competency
+    const practicedOnly = recordDrillPractice(multiPlan, 'drill-k8s', {
+      practice_status: 'submitted',
+      user_attempt_note: 'Attempted',
+    });
+    expect(practicedOnly.drills.find((d) => d.id === 'drill-k8s')?.competency_status).toBe('untested');
+
+    // Weak Kubernetes does not downgrade demonstrated Docker; multi-skill Docker/Kubernetes requires both
+    const adapted = adaptPreparationPlan({
+      previousPlan: practicedOnly,
+      evaluation: {
+        overall_score: 70,
+        claim_defense_score: 85,
+        gap_handling_score: 55,
+        verified_strengths: ['Strong Docker multi-stage build explanation.'],
+        exposed_weaknesses: ['Weak Kubernetes readiness probe knowledge.'],
+        actionable_drills: [],
+      },
+      sessionId: 'sess-6b5-dk',
+    });
+
+    const dockerAfter = adapted.drills.find((d) => d.id === 'drill-docker');
+    expect(dockerAfter?.competency_status).toBe('demonstrated');
+    expect(dockerAfter?.user_attempt_note).toBe('My note');
+    expect(adapted.drills.find((d) => d.id === 'drill-k8s')?.competency_status).toBe('needs_work');
+    expect(adapted.drills.find((d) => d.id === 'drill-dk')?.competency_status).toBe('needs_work');
+  });
+
+  // Phase 6B.6 Regression Tests
+  it('Phase 6B.6 (Part A): adaptPreparationPlan generates targeted subtopic drills without suppressing them under broad skill tokens', () => {
+    const basePlan: PreparationPlan = {
+      version: 1,
+      application_id: 'app-6b6-a',
+      generated_at: '2026-12-06T00:00:00.000Z',
+      source_requirements: ['Docker', 'TypeScript'],
+      drills: [
+        {
+          id: 'drill-docker-base',
+          title: 'Docker Multi-Stage Builds',
+          target_skill: 'Docker',
+          target_claim: null,
+          source_requirement: 'Docker',
+          source_candidate_evidence: null,
+          reason: 'Verify container build optimization.',
+          task_description: 'Write a multi-stage Dockerfile with layer caching.',
+          expected_demonstration: 'Optimized Dockerfile.',
+          evaluation_criteria: ['Layer caching'],
+          practice_status: 'submitted',
+          competency_status: 'demonstrated',
+          user_attempt_note: 'Completed multi-stage build notes',
+          artifact_url: 'https://example.com/dockerfile',
+          verified_by_session_id: 'sess-prev',
+          evidence_summary: 'Demonstrated Docker multi-stage builds.',
+          evaluation_feedback: null,
+          last_evaluated_at: '2026-12-05T00:00:00.000Z',
+        },
+        {
+          id: 'drill-ts-base',
+          title: 'TypeScript Type Guards',
+          target_skill: 'TypeScript',
+          target_claim: null,
+          source_requirement: 'TypeScript',
+          source_candidate_evidence: null,
+          reason: 'Verify union narrowing.',
+          task_description: 'Write discriminated union type guards.',
+          expected_demonstration: 'Exhaustive narrowing.',
+          evaluation_criteria: ['Exhaustiveness'],
+          practice_status: 'practiced',
+          competency_status: 'untested',
+          user_attempt_note: 'Practiced union narrowing',
+          artifact_url: null,
+          verified_by_session_id: null,
+          evidence_summary: null,
+          evaluation_feedback: null,
+          last_evaluated_at: null,
+        },
+      ],
+      overall_progress: {
+        total_drills: 2,
+        practiced_count: 1,
+        submitted_count: 1,
+        demonstrated_count: 1,
+        needs_work_count: 0,
+        untested_count: 1,
+        needs_reassessment_count: 0,
+      },
+      status_note: null,
+    };
+
+    // 1, 3, 4, 5: New Docker networking + TypeScript generics weaknesses both generate drills while preserving IDs/history
+    const adapted1 = adaptPreparationPlan({
+      previousPlan: basePlan,
+      evaluation: {
+        overall_score: 68,
+        claim_defense_score: 75,
+        gap_handling_score: 60,
+        verified_strengths: [],
+        exposed_weaknesses: [
+          'Weak Docker networking and bridge overlay routing',
+          'Could not explain TypeScript generics constraints',
+        ],
+        actionable_drills: [],
+      },
+      sessionId: 'sess-6b6-1',
+    });
+
+    expect(adapted1.drills).toHaveLength(4);
+    expect(adapted1.drills.find((d) => d.id === 'drill-docker-base')?.user_attempt_note).toBe(
+      'Completed multi-stage build notes'
+    );
+    expect(adapted1.drills.find((d) => d.id === 'drill-ts-base')?.practice_status).toBe('practiced');
+    expect(
+      adapted1.drills.some((d) => d.target_claim?.includes('Docker networking'))
+    ).toBe(true);
+    expect(
+      adapted1.drills.some((d) => d.target_claim?.includes('TypeScript generics'))
+    ).toBe(true);
+
+    // 2: Repeating the same Docker networking weakness does NOT create a duplicate drill
+    const adapted2 = adaptPreparationPlan({
+      previousPlan: adapted1,
+      evaluation: {
+        overall_score: 65,
+        claim_defense_score: 70,
+        gap_handling_score: 58,
+        verified_strengths: [],
+        exposed_weaknesses: ['Docker networking and overlay routing'],
+        actionable_drills: [],
+      },
+      sessionId: 'sess-6b6-2',
+    });
+    expect(adapted2.drills).toHaveLength(4);
+  });
+
+  it('Phase 6B.6 (Part B): grounds source_requirement against JobSpec and rejects fabricated or generic requirements', async () => {
+    const reqs = [
+      'TypeScript',
+      'PostgreSQL',
+      'Design and scale REST APIs',
+      'B.Tech in CS',
+    ];
+
+    // 1. Exact requirement match
+    expect(groundSourceRequirement('PostgreSQL', 'PostgreSQL', reqs)).toBe('PostgreSQL');
+    // 2. Legitimate paraphrased requirement
+    expect(
+      groundSourceRequirement('Scaling and designing REST APIs', null, reqs)
+    ).toBe('Design and scale REST APIs');
+    // 3. Fabricated requirement
+    expect(groundSourceRequirement('Quantum Computing', 'Quantum Computing', reqs)).toBeNull();
+    // 4. Generic requirement with no supporting JobSpec entry or targetSkill
+    expect(
+      groundSourceRequirement('General software engineering best practices', null, reqs)
+    ).toBeNull();
+    // 5. Empty JobSpec requirements
+    expect(groundSourceRequirement('TypeScript', 'TypeScript', [])).toBeNull();
+
+    // 6. Full generatePreparationPlan integration: filters out fabricated drill while keeping grounded drills
+    const profile = CandidateProfileSchema.parse({
+      full_name: 'Alex',
+      skills: ['TypeScript'],
+      demonstrated_skills: [{ skill: 'TypeScript', evidence_source: 'Acme' }],
+      experience: [{ role: 'SWE', company: 'Acme', bullets: ['Built TypeScript REST APIs.'] }],
+      projects: [],
+      education: [{ degree: 'B.Tech in CS', institution: 'NIT' }],
+    });
+    const jobSpec = JobSpecSchema.parse({
+      company_name: 'Acme',
+      role_title: 'Backend Engineer',
+      required_skills: ['TypeScript', 'PostgreSQL'],
+      responsibilities: ['Design and scale REST APIs'],
+      required_qualifications: ['B.Tech in CS'],
+    });
+    const matchAnalysis = evaluateCandidateJobMatch({ profile, jobSpec });
+
+    mockGenerateJSON.mockResolvedValueOnce({
+      drills: [
+        {
+          title: 'PostgreSQL Query Plan Optimization',
+          target_skill: 'PostgreSQL',
+          target_claim: null,
+          source_requirement: 'PostgreSQL',
+          source_candidate_evidence: null,
+          reason: 'Missing PostgreSQL proof.',
+          task_description: 'Optimize a slow PostgreSQL query using EXPLAIN ANALYZE.',
+          expected_demonstration: 'Index design walkthrough.',
+          evaluation_criteria: ['Index selectivity', 'Query plan'],
+        },
+        {
+          title: 'API Scaling Tradeoffs',
+          target_skill: 'TypeScript',
+          target_claim: null,
+          source_requirement: 'Scaling and designing REST APIs',
+          source_candidate_evidence: 'Built TypeScript REST APIs.',
+          reason: 'Defend API scaling choices.',
+          task_description: 'Walk through rate limiting and pagination for REST APIs.',
+          expected_demonstration: 'Concrete API architecture.',
+          evaluation_criteria: ['Pagination', 'Rate limiting'],
+        },
+        {
+          title: 'Quantum Circuit Simulation',
+          target_skill: 'Quantum Computing',
+          target_claim: null,
+          source_requirement: 'Quantum Computing',
+          source_candidate_evidence: null,
+          reason: 'Fabricated requirement.',
+          task_description: 'Build a quantum gate simulator from scratch.',
+          expected_demonstration: 'Quantum simulator output.',
+          evaluation_criteria: ['Qubit gates'],
+        },
+      ],
+    });
+
+    const plan = await generatePreparationPlan({
+      applicationId: 'app-6b6-b',
+      profile,
+      jobSpec,
+      matchAnalysis,
+    });
+
+    expect(plan.drills).toHaveLength(2);
+    expect(plan.drills.map((d) => d.source_requirement)).toEqual([
+      'PostgreSQL',
+      'Design and scale REST APIs',
+    ]);
+    expect(plan.drills.some((d) => d.target_skill === 'Quantum Computing')).toBe(false);
   });
 });

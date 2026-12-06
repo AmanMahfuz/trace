@@ -17,6 +17,25 @@ export class CircuitBreakerError extends Error {
   }
 }
 
+export class ConfigurationError extends Error {
+  constructor(message = 'No AI providers are validly configured') {
+    super(message);
+    this.name = 'ConfigurationError';
+  }
+}
+
+export class ProviderTimeoutError extends Error {
+  constructor(providerId: string, timeoutMs: number) {
+    super(`Provider ${providerId} timed out after ${timeoutMs}ms`);
+    this.name = 'ProviderTimeoutError';
+  }
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+}
+
 export interface CallMeta {
   provider: string;
   model: string;
@@ -32,6 +51,7 @@ export interface LLMRequest<T> {
   task: string;                       // 'ingest_resume', 'match_evidence', ...
   system?: string;
   prompt: string;
+  messages?: ChatMessage[];           // Structured conversation turns for text generation
   schema: z.ZodType<T>;
   files?: { mime: string; data: Uint8Array }[];
   sensitivity: 'personal' | 'public'; // routes to providers allowed for that data
@@ -39,6 +59,8 @@ export interface LLMRequest<T> {
   userId?: string;
   promptVersion: string;              // e.g. 'match_evidence@3'
   temperature?: number;               // 0 for scoring tasks
+  timeoutMs?: number;                 // optional per-request provider timeout override
+  maxRetries?: number;                // optional bounded transient retry override
 }
 
 export interface ProviderCallRequest {
@@ -46,10 +68,12 @@ export interface ProviderCallRequest {
   model: string;
   system?: string;
   prompt: string;
+  messages?: ChatMessage[];
   jsonMode?: boolean;
   strictSchema?: boolean;             // Native strict structured output constraint
   schema?: z.ZodTypeAny;
   temperature?: number;
+  abortSignal?: AbortSignal;
 }
 
 export interface ProviderCallResponse {

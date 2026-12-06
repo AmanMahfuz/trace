@@ -60,7 +60,7 @@ describe('Candidate Intelligence Engine', () => {
           name: 'Trace Engine',
           tech: ['Next.js', 'PostgreSQL'],
           bullets: ['Implemented schema validation and query indexing.'],
-          evidence_summary: 'Full-stack PostgreSQL app',
+          evidence_summary: 'Full-stack Next.js and PostgreSQL app',
         },
       ],
       education: [
@@ -222,5 +222,146 @@ describe('Candidate Intelligence Engine', () => {
     expect(merged.experience).toHaveLength(1);
     expect(merged.education).toHaveLength(1);
     expect(merged.skills).toEqual(['TypeScript', 'PostgreSQL', 'Docker']);
+  });
+
+  it('prevents substring false positives across C, C++, C#, Java, JavaScript, TypeScript, Go, React, Node.js, PostgreSQL, MongoDB, and Python', () => {
+    const profile = normalizeAndValidateCandidateProfile({
+      full_name: 'Boundary Tester',
+      skills: ['JavaScript', 'MongoDB', 'React', 'Node.js', 'PostgreSQL', 'Python'],
+      demonstrated_skills: [
+        { skill: 'Java', evidence_source: 'Claimed from JavaScript' },
+        { skill: 'Go', evidence_source: 'Claimed from MongoDB' },
+        { skill: 'C', evidence_source: 'Claimed from React / C++ / C#' },
+        { skill: 'SQL', evidence_source: 'Claimed from PostgreSQL' },
+        { skill: 'TypeScript', evidence_source: 'Claimed from JavaScript' },
+        { skill: 'Python', evidence_source: 'Claimed from skills list only' },
+      ],
+      experience: [
+        {
+          role: 'Frontend Engineer',
+          company: 'WebCo',
+          start_date: '2023-01',
+          end_date: '2025-01',
+          bullets: [
+            'Built UI components with React, JavaScript, and Node.js backed by PostgreSQL and MongoDB.',
+            'Maintained legacy C++ and C# desktop plugins.',
+          ],
+          technologies: ['Rust', 'Kubernetes'],
+        },
+      ],
+      projects: [
+        {
+          name: 'ETL Runner',
+          tech: ['Python'],
+          bullets: ['Implemented Python data ingestion pipeline processing 50k rows/day.'],
+        },
+      ],
+      education: [{ degree: 'B.S. CS', institution: 'State Univ' }],
+    });
+
+    const demoNames = profile.demonstrated_skills.map((d) => d.skill);
+    expect(demoNames).not.toContain('Java');
+    expect(demoNames).not.toContain('Go');
+    expect(demoNames).not.toContain('C');
+    expect(demoNames).not.toContain('SQL');
+    expect(demoNames).not.toContain('TypeScript');
+    expect(demoNames).not.toContain('Rust');
+    expect(demoNames).not.toContain('Kubernetes');
+    expect(demoNames).toContain('Python');
+    expect(profile.explicit_skills).toEqual(
+      expect.arrayContaining(['JavaScript', 'MongoDB', 'React', 'Node.js', 'PostgreSQL', 'Rust', 'Kubernetes'])
+    );
+  });
+
+  it('matches genuine standalone C evidence while keeping C++ and C# distinct', () => {
+    const profile = normalizeAndValidateCandidateProfile({
+      full_name: 'Systems Engineer',
+      skills: ['C', 'C++', 'C#'],
+      demonstrated_skills: [
+        { skill: 'C', evidence_source: 'Firmware role' },
+        { skill: 'C++', evidence_source: 'Engine role' },
+      ],
+      experience: [
+        {
+          role: 'Embedded Engineer',
+          company: 'ChipCo',
+          start_date: '2022-01',
+          end_date: '2024-01',
+          bullets: ['Wrote bare-metal drivers in C and memory-safe bindings in C++.'],
+        },
+      ],
+      projects: [],
+      education: [{ degree: 'B.S. EE', institution: 'Tech Univ' }],
+    });
+
+    const demoNames = profile.demonstrated_skills.map((d) => d.skill);
+    expect(demoNames).toContain('C');
+    expect(demoNames).toContain('C++');
+    expect(demoNames).not.toContain('C#');
+    expect(profile.explicit_skills).toContain('C#');
+  });
+
+  it('keeps skills listed without narrative evidence as explicit rather than demonstrated', () => {
+    const profile = normalizeAndValidateCandidateProfile({
+      full_name: 'Listed Only',
+      skills: ['Python'],
+      experience: [],
+      projects: [],
+      education: [],
+    });
+
+    expect(profile.demonstrated_skills).toEqual([]);
+    expect(profile.explicit_skills).toEqual(['Python']);
+  });
+
+  it('normalizes versioned frameworks/runtimes and punctuation-sensitive names without stripping meaningful versions', () => {
+    expect(
+      deduplicateSkills([
+        'React 18',
+        'React.js',
+        'Node',
+        'golang',
+        'postgres',
+        'C++',
+        'C#',
+        '.NET',
+        'CI/CD',
+        'HTML5',
+        'CSS3',
+        'OAuth 2.0',
+      ])
+    ).toEqual([
+      'React',
+      'Node.js',
+      'Go',
+      'PostgreSQL',
+      'C++',
+      'C#',
+      '.NET',
+      'CI/CD',
+      'HTML5',
+      'CSS3',
+      'OAuth 2.0',
+    ]);
+  });
+
+  it('handles coerceLegacyProfileShape without full_name and extractTextFromResumeBuffer without mimeType', async () => {
+    const partial = normalizeAndValidateCandidateProfile({
+      skills: ['Python'],
+      experience: [],
+      projects: [],
+      education: [],
+    });
+    expect(partial.full_name).toBe('');
+    expect(partial.extraction_quality.missing_information).toContain('full_name');
+    expect(partial.extraction_quality.confidence).toBe('low');
+
+    await expect(
+      extractTextFromResumeBuffer(
+        Buffer.from('not a pdf or docx'),
+        undefined as unknown as string,
+        undefined as unknown as string
+      )
+    ).rejects.toThrow('Invalid PDF or DOCX file signature.');
   });
 });

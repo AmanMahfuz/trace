@@ -1,6 +1,10 @@
 import { generateJSON } from '@/lib/ai/provider';
 import { JobSpecSchema, type JobSpec } from '@/lib/schemas/ingest';
-import { deduplicateSkills } from '@/lib/intelligence/candidate';
+import {
+  containsCandidateSkillToken,
+  deduplicateSkills,
+  normalizeSkillName,
+} from '@/lib/intelligence/candidate';
 
 export type JobExtractionErrorCode =
   | 'EMPTY_JD'
@@ -17,21 +21,148 @@ export class JobExtractionError extends Error {
   }
 }
 
+const COMPANY_PLACEHOLDERS = new Set([
+  'unknown',
+  'unknown company',
+  'company unavailable',
+  'n/a',
+  'na',
+  'none',
+  'not specified',
+  'unspecified',
+  'confidential',
+]);
+
+const ROLE_PLACEHOLDERS = new Set([
+  'unknown',
+  'unknown role',
+  'role unavailable',
+  'n/a',
+  'na',
+  'none',
+  'not specified',
+  'unspecified',
+]);
+
+const GENERIC_EXCERPT_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'will', 'have',
+  'has', 'are', 'was', 'were', 'been', 'being', 'into', 'onto', 'over', 'must',
+  'should', 'would', 'could', 'able', 'good', 'great', 'strong', 'plus', 'nice',
+  'team', 'work', 'working', 'role', 'position', 'candidate', 'experience',
+  'years', 'year', 'skills', 'skill', 'knowledge', 'using', 'used', 'build',
+  'building', 'looking', 'required', 'preferred', 'qualifications', 'duties',
+]);
+
+function normalizeTextForGrounding(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9+#.\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractMeaningfulTokens(text: string): string[] {
+  return normalizeTextForGrounding(text)
+    .split(' ')
+    .filter((token) => token.length >= 2 && !GENERIC_EXCERPT_STOPWORDS.has(token));
+}
+
+function cleanMetadataValue(
+  value: string | undefined | null,
+  placeholders: Set<string>
+): string | null {
+  const trimmed = value?.trim().replace(/\s+/g, ' ') ?? '';
+  if (!trimmed) return null;
+  if (placeholders.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
+
+function resolveMetadataField(
+  extractedRaw: string,
+  hintRaw: string | undefined,
+  normalizedSource: string,
+  placeholders: Set<string>,
+  fallback: string
+): string {
+  const extracted = cleanMetadataValue(extractedRaw, placeholders);
+  const hint = cleanMetadataValue(hintRaw, placeholders);
+
+  if (extracted) {
+    if (!normalizedSource) return extracted;
+    const normExtracted = normalizeTextForGrounding(extracted);
+    if (normExtracted && normalizedSource.includes(normExtracted)) {
+      return extracted;
+    }
+    return hint ?? extracted;
+  }
+
+  return hint ?? fallback;
+}
+
+function isExcerptGroundedInSource(
+  excerpt: string,
+  requirement: string,
+  category: JobSpec['evidence_excerpts'][number]['category'],
+  normalizedSource: string
+): boolean {
+  const normExcerpt = normalizeTextForGrounding(excerpt);
+  if (!normExcerpt) return false;
+
+  // Verify the excerpt actually supports the named skill requirement for skill categories
+  if (category === 'must_have' || category === 'nice_to_have') {
+    const normReq = normalizeSkillName(requirement);
+    const reqMatchesExcerpt =
+      containsCandidateSkillToken(excerpt, requirement) ||
+      (normReq ? containsCandidateSkillToken(excerpt, normReq) : false);
+    if (!reqMatchesExcerpt) {
+      return false;
+    }
+  }
+
+  if (!normalizedSource) return true;
+
+  // 1. Direct normalized phrase match (handles punctuation & whitespace variance)
+  if (normalizedSource.includes(normExcerpt)) {
+    return true;
+  }
+
+  // 2. Multi-token meaningful overlap (rejects single generic-word or unrelated matches)
+  const meaningfulTokens = Array.from(new Set(extractMeaningfulTokens(excerpt)));
+  if (meaningfulTokens.length === 0) return false;
+
+  const matchedCount = meaningfulTokens.filter((token) =>
+    containsCandidateSkillToken(normalizedSource, token)
+  ).length;
+
+  if (meaningfulTokens.length <= 2) {
+    return matchedCount === meaningfulTokens.length;
+  }
+
+  return matchedCount >= 2 && matchedCount / meaningfulTokens.length >= 0.6;
+}
+
 export function normalizeAndValidateJobSpec(
   raw: unknown,
   sourceText?: string,
   metadataHints?: { company?: string; title?: string }
 ): JobSpec {
   const parsed = JobSpecSchema.parse(raw);
+  const normalizedSource = sourceText ? normalizeTextForGrounding(sourceText) : '';
 
-  const companyName =
-    parsed.company_name.trim() ||
-    metadataHints?.company?.trim() ||
-    'Unknown Company';
-  const roleTitle =
-    parsed.role_title.trim() ||
-    metadataHints?.title?.trim() ||
-    'Unknown Role';
+  const companyName = resolveMetadataField(
+    parsed.company_name,
+    metadataHints?.company,
+    normalizedSource,
+    COMPANY_PLACEHOLDERS,
+    'Unknown Company'
+  );
+  const roleTitle = resolveMetadataField(
+    parsed.role_title,
+    metadataHints?.title,
+    normalizedSource,
+    ROLE_PLACEHOLDERS,
+    'Unknown Role'
+  );
 
   const requiredSkills = deduplicateSkills(parsed.required_skills);
   const requiredKeySet = new Set(requiredSkills.map((s) => s.toLowerCase()));
@@ -41,6 +172,7 @@ export function normalizeAndValidateJobSpec(
     (s) => !requiredKeySet.has(s.toLowerCase())
   );
 
+  // Preserve tools_and_technologies strictly as descriptive metadata (never promoted to required_skills)
   const toolsAndTech = deduplicateSkills(parsed.tools_and_technologies);
   const domainKeywords = deduplicateSkills(parsed.domain_keywords);
   const softSkills = deduplicateSkills(parsed.soft_skills);
@@ -58,25 +190,24 @@ export function normalizeAndValidateJobSpec(
     .map((e) => e.trim())
     .filter(Boolean);
 
-  // Retain only evidence excerpts with non-empty requirement and excerpt
-  const normalizedSource = sourceText?.toLowerCase() ?? '';
+  // Retain only evidence excerpts grounded in source text and supporting their requirement
   const evidenceExcerpts = parsed.evidence_excerpts
     .map((ev) => ({
       requirement: ev.requirement.trim(),
       category: ev.category,
       excerpt: ev.excerpt.trim(),
     }))
-    .filter((ev) => {
-      if (!ev.requirement || !ev.excerpt) return false;
-      if (!normalizedSource) return true;
-      // Keep excerpt if at least a substantial token matches the source JD
-      const words = ev.excerpt
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((w) => w.length >= 4);
-      if (words.length === 0) return true;
-      return words.some((w) => normalizedSource.includes(w));
-    });
+    .filter(
+      (ev) =>
+        Boolean(ev.requirement) &&
+        Boolean(ev.excerpt) &&
+        isExcerptGroundedInSource(
+          ev.excerpt,
+          ev.requirement,
+          ev.category,
+          normalizedSource
+        )
+    );
 
   const missingInfo: string[] = [];
   const warnings: string[] = [...parsed.extraction_quality.warnings];
@@ -94,12 +225,20 @@ export function normalizeAndValidateJobSpec(
 
   let confidence: 'high' | 'medium' | 'low' = 'high';
   if (
-    requiredSkills.length === 0 &&
-    responsibilities.length === 0 &&
-    requiredQualifications.length === 0
+    (requiredSkills.length === 0 &&
+      responsibilities.length === 0 &&
+      requiredQualifications.length === 0) ||
+    (requiredSkills.length === 0 &&
+      preferredSkills.length === 0 &&
+      requiredQualifications.length === 0) ||
+    (sourceText !== undefined && sourceText.trim().length < 80)
   ) {
     confidence = 'low';
-  } else if (missingInfo.length >= 3 || warnings.length > 0) {
+  } else if (
+    missingInfo.length >= 3 ||
+    warnings.length > 0 ||
+    requiredSkills.length === 0
+  ) {
     confidence = 'medium';
   }
 

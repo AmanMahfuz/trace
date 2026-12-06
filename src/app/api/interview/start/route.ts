@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
+import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
-import { buildInterviewerPrompt } from '@/lib/prompts/interviewer';
-import { buildPreparationContext } from '@/lib/intelligence/preparation';
-import { MatchAnalysisSchema, PreparationPlanSchema } from '@/lib/schemas/ingest';
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '' });
+
+const StartInterviewSchema = z.object({
+  applicationId: z.string().uuid(),
+  persona: z.enum(['recruiter', 'technical_lead', 'founder']).default('technical_lead'),
+});
 
 export async function POST(req: Request) {
   const supabase = await createClient();
@@ -18,52 +21,27 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const { applicationId, persona = 'technical_lead' } = await req.json();
+  const rawBody = await req.json().catch(() => null);
+  const parsedBody = StartInterviewSchema.safeParse(rawBody);
+  if (!parsedBody.success) {
+    return NextResponse.json(
+      { error: 'Invalid interview start payload', details: parsedBody.error.issues },
+      { status: 400 }
+    );
+  }
+  const { applicationId, persona } = parsedBody.data;
 
-  // Fetch application (RLS enforces user_id ownership) and carry-over weak areas in parallel
-  const [{ data: app, error: appError }, { data: profile }] = await Promise.all([
-    supabase
-      .from('applications')
-      .select('id, locked_resume_snapshot, parsed_jd_json, gap_analysis_json, prep_plan_json, canonical_profiles(parsed_json)')
-      .eq('id', applicationId)
-      .single(),
-    supabase
-      .from('profiles')
-      .select('carry_over_weak_areas')
-      .eq('id', user.id)
-      .single(),
-  ]);
+  // Verify application ownership via RLS (keep diagnostic fields server-side only)
+  const { data: app, error: appError } = await supabase
+    .from('applications')
+    .select('id')
+    .eq('id', applicationId)
+    .eq('user_id', user.id)
+    .single();
 
   if (appError || !app) {
     return NextResponse.json({ error: 'Application not found' }, { status: 404 });
   }
-
-  // Prefer frozen snapshot; fall back to canonical profile if user launches early
-  const resumeContext =
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    app.locked_resume_snapshot ?? (app.canonical_profiles as any)?.parsed_json;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const trueGaps: string[] = (app.gap_analysis_json as any)?.true_gaps ?? [];
-
-  const carryOverWeakAreas: string[] = Array.isArray(profile?.carry_over_weak_areas)
-    ? (profile.carry_over_weak_areas as string[])
-    : [];
-
-  const parsedPrep = PreparationPlanSchema.safeParse(app.prep_plan_json);
-  const parsedMatch = MatchAnalysisSchema.safeParse(app.gap_analysis_json);
-  const prepContext = buildPreparationContext(
-    parsedPrep.success ? parsedPrep.data : null,
-    parsedMatch.success ? parsedMatch.data : null
-  );
-
-  const systemInstruction = buildInterviewerPrompt(
-    resumeContext,
-    app.parsed_jd_json as Record<string, unknown>,
-    trueGaps,
-    persona,
-    carryOverWeakAreas,
-    prepContext
-  );
 
   // Atomic credit check & debit before minting ephemeral token
   const { data: creditResult, error: creditError } = await supabase.rpc(
@@ -100,8 +78,8 @@ export async function POST(req: Request) {
   }
 
   // Mint short-lived ephemeral token (valid for 15 minutes) — best-effort so Text Mode still works
+  // Never expose systemInstruction or internal diagnostic context to the client.
   let wsUrl: string | null = null;
-  let setupMessage: Record<string, unknown> | null = null;
 
   try {
     const expireTime = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -113,39 +91,14 @@ export async function POST(req: Request) {
       },
     });
 
-    const voiceMap: Record<string, string> = {
-      recruiter: 'Aoede',
-      technical_lead: 'Fenrir',
-      founder: 'Puck',
-    };
-
     wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${token.name}`;
-
-    setupMessage = {
-      setup: {
-        model: 'models/gemini-2.5-flash-native-audio-preview-09-2025',
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: voiceMap[persona] ?? 'Fenrir',
-              },
-            },
-          },
-        },
-        systemInstruction: {
-          parts: [{ text: systemInstruction }],
-        },
-      },
-    };
   } catch (tokenErr) {
     console.warn('Ephemeral voice token unavailable; text mode remains available:', tokenErr);
   }
 
   return NextResponse.json({
     sessionId: session.id,
+    persona,
     wsUrl,
-    setupMessage,
   });
 }

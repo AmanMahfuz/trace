@@ -2,7 +2,14 @@ import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
 import { ModelRouter } from '../router';
 import { InMemoryStore } from '../store';
-import { ProviderConfig, CapacityError, LLMRequest } from '../types';
+import {
+  ProviderConfig,
+  CapacityError,
+  ConfigurationError,
+  ProviderTimeoutError,
+  LLMRequest,
+} from '../types';
+import { CircuitBreaker } from '../router/circuit-breaker';
 
 describe('ModelRouter (Milestone E1 Acceptance Tests)', () => {
   it('forced 429 on A and timeout on B still succeeds through C', async () => {
@@ -274,5 +281,361 @@ describe('ModelRouter (Milestone E1 Acceptance Tests)', () => {
 
     expect(result.data.correctKey).toBe('repaired-value');
     expect(providerMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('ModelRouter Reliability (Phase 6C.1)', () => {
+  it('throws ConfigurationError immediately when zero providers are registered', async () => {
+    const store = new InMemoryStore();
+    const router = new ModelRouter({ store, providers: [] });
+
+    await expect(
+      router.json({
+        tier: 'fast',
+        task: 'no_providers_json',
+        prompt: 'hello',
+        schema: z.object({ ok: z.boolean() }),
+        sensitivity: 'public',
+        promptVersion: 'v1',
+      })
+    ).rejects.toThrow(ConfigurationError);
+
+    await expect(
+      router.text({
+        tier: 'fast',
+        task: 'no_providers_text',
+        prompt: 'hello',
+        sensitivity: 'public',
+        promptVersion: 'v1',
+      })
+    ).rejects.toThrow(ConfigurationError);
+  });
+
+  it('retries transient ECONNRESET and HTTP 503 errors before succeeding', async () => {
+    const store = new InMemoryStore();
+    const callMock = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }))
+      .mockResolvedValueOnce({ rawText: JSON.stringify({ ok: true }) });
+
+    const provider: ProviderConfig = {
+      id: 'flaky-primary',
+      name: 'Flaky Primary',
+      tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+      json: true,
+      pdf: false,
+      noTraining: true,
+      maxContext: 32000,
+      paid: false,
+      call: callMock,
+    };
+
+    const router = new ModelRouter({
+      store,
+      providers: [provider],
+      maxRetries: 1,
+      baseRetryDelayMs: 1,
+    });
+
+    const result = await router.json({
+      tier: 'fast',
+      task: 'retry_econnreset',
+      prompt: 'test',
+      schema: z.object({ ok: z.boolean() }),
+      sensitivity: 'public',
+      promptVersion: 'v1',
+    });
+
+    expect(result.data.ok).toBe(true);
+    expect(callMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries HTTP 429 and falls back to secondary provider if retry still fails', async () => {
+    const store = new InMemoryStore();
+    const primaryCall = vi.fn().mockRejectedValue(
+      Object.assign(new Error('429 Too Many Requests'), {
+        status: 429,
+        headers: { 'retry-after': '0' },
+      })
+    );
+    const secondaryCall = vi.fn().mockResolvedValue({ rawText: 'fallback ok' });
+
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: primaryCall,
+        },
+        {
+          id: 'p2',
+          name: 'P2',
+          tiers: { fast: 'm2', mid: 'm2', strong: 'm2' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: true,
+          call: secondaryCall,
+        },
+      ],
+      maxRetries: 1,
+      baseRetryDelayMs: 1,
+    });
+
+    const res = await router.text({
+      tier: 'fast',
+      task: 'retry_429_fallback',
+      prompt: 'hello',
+      sensitivity: 'public',
+      promptVersion: 'v1',
+    });
+
+    expect(res.text).toBe('fallback ok');
+    expect(primaryCall).toHaveBeenCalledTimes(2);
+    expect(secondaryCall).toHaveBeenCalledTimes(1);
+    expect(res.meta.provider).toBe('p2');
+    expect(res.meta.fallbackDepth).toBe(1);
+  });
+
+  it('never retries permanent 4xx client errors or ConfigurationError', async () => {
+    const store = new InMemoryStore();
+    const badRequestCall = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('400 Bad Request'), { status: 400 }));
+    const configErrorCall = vi
+      .fn()
+      .mockRejectedValue(new ConfigurationError('Invalid model mapping'));
+
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: badRequestCall,
+        },
+        {
+          id: 'p2',
+          name: 'P2',
+          tiers: { fast: 'm2', mid: 'm2', strong: 'm2' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: true,
+          call: configErrorCall,
+        },
+      ],
+      maxRetries: 2,
+      baseRetryDelayMs: 1,
+    });
+
+    await expect(
+      router.text({
+        tier: 'fast',
+        task: 'no_retry_permanent',
+        prompt: 'hello',
+        sensitivity: 'public',
+        promptVersion: 'v1',
+      })
+    ).rejects.toThrow(CapacityError);
+
+    expect(badRequestCall).toHaveBeenCalledTimes(1);
+    expect(configErrorCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces bounded request timeouts, aborts signal, and falls back', async () => {
+    const store = new InMemoryStore();
+    let capturedSignal: AbortSignal | undefined;
+
+    const slowCall = vi.fn().mockImplementation(async (req) => {
+      capturedSignal = req.abortSignal;
+      return new Promise(() => {
+        // Never resolves
+      });
+    });
+    const fastCall = vi.fn().mockResolvedValue({ rawText: JSON.stringify({ ok: true }) });
+
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'slow',
+          name: 'Slow',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: slowCall,
+        },
+        {
+          id: 'fast',
+          name: 'Fast',
+          tiers: { fast: 'm2', mid: 'm2', strong: 'm2' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: true,
+          call: fastCall,
+        },
+      ],
+      maxRetries: 0,
+      defaultTimeoutMs: 25,
+    });
+
+    const result = await router.json({
+      tier: 'fast',
+      task: 'timeout_fallback',
+      prompt: 'test',
+      schema: z.object({ ok: z.boolean() }),
+      sensitivity: 'public',
+      promptVersion: 'v1',
+    });
+
+    expect(result.data.ok).toBe(true);
+    expect(result.meta.provider).toBe('fast');
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('cleans up timeout timer when provider resolves quickly', async () => {
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const store = new InMemoryStore();
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'fast',
+          name: 'Fast',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: vi.fn().mockResolvedValue({ rawText: 'done' }),
+        },
+      ],
+      defaultTimeoutMs: 10_000,
+    });
+
+    const res = await router.text({
+      tier: 'fast',
+      task: 'timer_cleanup',
+      prompt: 'test',
+      sensitivity: 'public',
+      promptVersion: 'v1',
+    });
+
+    expect(res.text).toBe('done');
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
+  });
+
+  it('opens circuit breaker after repeated failures and recovers after cooldown', async () => {
+    const store = new InMemoryStore();
+    const circuitBreaker = new CircuitBreaker({ failureThreshold: 2, cooldownPeriodMs: 30 });
+    const failingPrimary = vi.fn().mockRejectedValue(new Error('503 Service Unavailable'));
+    const healthyBackup = vi.fn().mockResolvedValue({ rawText: 'backup' });
+
+    const router = new ModelRouter({
+      store,
+      circuitBreaker,
+      providers: [
+        {
+          id: 'primary',
+          name: 'Primary',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: failingPrimary,
+        },
+        {
+          id: 'backup',
+          name: 'Backup',
+          tiers: { fast: 'm2', mid: 'm2', strong: 'm2' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: true,
+          call: healthyBackup,
+        },
+      ],
+      maxRetries: 0,
+    });
+
+    // Two failures trip the circuit breaker (threshold=2)
+    await router.text({ tier: 'fast', task: 'cb1', prompt: '1', sensitivity: 'public', promptVersion: 'v1' });
+    await router.text({ tier: 'fast', task: 'cb2', prompt: '2', sensitivity: 'public', promptVersion: 'v1' });
+    expect(failingPrimary).toHaveBeenCalledTimes(2);
+
+    // Immediately after, primary is skipped (open circuit)
+    await router.text({ tier: 'fast', task: 'cb3', prompt: '3', sensitivity: 'public', promptVersion: 'v1' });
+    expect(failingPrimary).toHaveBeenCalledTimes(2);
+    expect(healthyBackup).toHaveBeenCalledTimes(3);
+
+    // Wait for cooldown (30ms) and recover on half-open probe
+    await new Promise((r) => setTimeout(r, 40));
+    failingPrimary.mockResolvedValueOnce({ rawText: 'primary recovered' });
+    const recovered = await router.text({
+      tier: 'fast',
+      task: 'cb4',
+      prompt: '4',
+      sensitivity: 'public',
+      promptVersion: 'v1',
+    });
+    expect(recovered.text).toBe('primary recovered');
+    expect(recovered.meta.provider).toBe('primary');
+  });
+
+  it('preserves cause/provider context when all providers fail with timeout', async () => {
+    const store = new InMemoryStore();
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: vi.fn().mockRejectedValue(new ProviderTimeoutError('p1', 25)),
+        },
+      ],
+      maxRetries: 0,
+    });
+
+    await expect(
+      router.text({
+        tier: 'fast',
+        task: 'preserve_context',
+        prompt: 'hello',
+        sensitivity: 'public',
+        promptVersion: 'v1',
+      })
+    ).rejects.toThrow(/p1.*timed out/i);
   });
 });

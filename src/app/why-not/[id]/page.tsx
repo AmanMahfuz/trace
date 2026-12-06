@@ -3,70 +3,120 @@
 import React, { useEffect, useState, use } from 'react';
 import Link from 'next/link';
 import {
-  Copy,
-  Check,
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  FileText,
   Sparkles,
+  Target,
 } from 'lucide-react';
-import { AutopsyResult } from '@/lib/schemas';
+import {
+  AutopsyApiResponseSchema,
+  type AutopsyApplicationSummary,
+  type AutopsyResult,
+} from '@/lib/schemas/autopsy';
 import { AppHeader } from '@/design-system/patterns/AppHeader';
 import { JourneyStrip } from '@/design-system/patterns/JourneyStrip';
-import { Toast } from '@/design-system/primitives/Toast';
+
+const DRIVER_LABELS: Record<AutopsyResult['primary_failure_driver'], string> = {
+  eligibility_cutoff: 'Eligibility Cutoff',
+  true_skill_gap: 'True Skill Gap',
+  resume_framing: 'Resume Framing',
+  interview_depth: 'Interview Depth',
+  ghost_or_pipeline_freeze: 'Ghost / Pipeline Freeze',
+};
+
+const STAGES = [
+  { value: 'resume_screen', label: 'Resume Screen / ATS Filter' },
+  { value: 'oa_test', label: 'Online Assessment / Coding Test' },
+  { value: 'technical_round', label: 'Technical Interview Round' },
+  { value: 'founder_culture', label: 'Founder / Final Round' },
+  { value: 'ghosted', label: 'No Reply / Ghosted After Applying' },
+] as const;
 
 export default function WhyNotPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
 
   const [autopsy, setAutopsy] = useState<AutopsyResult | null>(null);
+  const [appData, setAppData] = useState<AutopsyApplicationSummary | null>(null);
+  const [hasEvaluation, setHasEvaluation] = useState(false);
+  const [latestSessionId, setLatestSessionId] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [editableEmail, setEditableEmail] = useState('');
-  const [appData, setAppData] = useState<{ outcome?: string; title?: string; company?: string }>({});
-  const [calibrationAnswer, setCalibrationAnswer] = useState<'yes' | 'partly' | 'no' | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const [stageReached, setStageReached] = useState<string>('technical_round');
+  const [recruiterFeedback, setRecruiterFeedback] = useState('');
+  const [selfReflection, setSelfReflection] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     async function load() {
       try {
-        const res = await fetch(`/api/applications/${id}/autopsy`, { method: 'POST' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to generate autopsy report');
-        setAutopsy(data.autopsy);
-        setEditableEmail(data.autopsy?.followup_email || '');
-        if (data.application) {
-          setAppData({
-            outcome: data.application.outcome,
-            title: data.application.jobs?.title,
-            company: data.application.jobs?.company,
-          });
+        const res = await fetch(`/api/applications/${id}/autopsy`, { method: 'GET' });
+        const raw = await res.json();
+        if (!res.ok) {
+          throw new Error(raw.error || 'Failed to load rejection diagnosis');
         }
+        const parsed = AutopsyApiResponseSchema.safeParse(raw);
+        if (!parsed.success) {
+          throw new Error('Received invalid diagnosis payload from server');
+        }
+        if (cancelled) return;
+        setAutopsy(parsed.data.autopsy);
+        setAppData(parsed.data.application);
+        setHasEvaluation(parsed.data.hasEvaluation);
+        setLatestSessionId(parsed.data.latestSessionId);
       } catch (err: unknown) {
-        setErrorMsg(err instanceof Error ? err.message : 'Error generating autopsy');
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : 'Error loading diagnosis');
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
-    load();
+    void load();
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
-  };
+  const handleGenerateDiagnosis = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setSubmitError(null);
 
-  const copyEmail = () => {
-    if (editableEmail) {
-      navigator.clipboard.writeText(editableEmail);
-      setCopied(true);
-      showToast('Email draft copied to clipboard');
-      setTimeout(() => setCopied(false), 2000);
+    try {
+      const res = await fetch(`/api/applications/${id}/autopsy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stageReached,
+          recruiterFeedback: recruiterFeedback.trim() || undefined,
+          selfReflection: selfReflection.trim() || undefined,
+        }),
+      });
+      const raw = await res.json();
+      if (!res.ok) {
+        throw new Error(raw.error || 'Failed to generate rejection diagnosis');
+      }
+      const parsed = AutopsyApiResponseSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new Error('Received invalid diagnosis payload from server');
+      }
+      setAutopsy(parsed.data.autopsy);
+      setAppData(parsed.data.application);
+      setHasEvaluation(parsed.data.hasEvaluation);
+      setLatestSessionId(parsed.data.latestSessionId);
+    } catch (err: unknown) {
+      setSubmitError(err instanceof Error ? err.message : 'Failed to generate diagnosis');
+    } finally {
+      setSubmitting(false);
     }
-  };
-
-  const handleCalibration = (val: 'yes' | 'partly' | 'no') => {
-    setCalibrationAnswer(val);
-    showToast('Thank you. Your feedback helps calibrate the Why-Not Engine.');
   };
 
   if (loading) {
@@ -81,52 +131,75 @@ export default function WhyNotPage({ params }: { params: Promise<{ id: string }>
               <div key={i} className="h-28 bg-surface-sunken rounded" />
             ))}
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            <div className="lg:col-span-8 h-96 bg-surface-sunken rounded" />
-            <div className="lg:col-span-4 h-96 bg-surface-sunken rounded" />
-          </div>
+          <div className="h-72 bg-surface-sunken rounded" />
         </div>
       </div>
     );
   }
 
-  const outcome = appData.outcome || 'rejected';
-  const outcomeTitle =
-    outcome === 'rejected'
-      ? 'Application Rejected'
-      : outcome === 'ghosted'
-      ? 'No Reply (Ghosted)'
-      : outcome === 'offer'
-      ? 'Offer Received'
-      : 'Interview Completed (No Offer)';
+  if (errorMsg) {
+    return (
+      <div className="min-h-screen flex flex-col bg-surface-page text-content-primary">
+        <AppHeader />
+        <JourneyStrip currentStep="outcome" applicationId={id} />
+        <main className="max-w-(--size-content-max) mx-auto w-full px-6 sm:px-12 py-16">
+          <div className="rounded-xl border border-status-risk-border bg-status-risk-surface p-6 space-y-3">
+            <div className="flex items-center gap-2 text-status-risk-content font-semibold">
+              <AlertTriangle className="w-5 h-5" />
+              <span>Unable to load rejection diagnosis</span>
+            </div>
+            <p className="text-small text-content-secondary">{errorMsg}</p>
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-2 text-small font-medium text-action-primary hover:underline"
+            >
+              <span>Back to Applications</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  const outcomeLabel = appData?.outcome
+    ? appData.outcome.charAt(0).toUpperCase() + appData.outcome.slice(1)
+    : 'Not recorded';
 
   return (
     <div className="min-h-screen flex flex-col bg-surface-page text-content-primary">
       <AppHeader />
       <JourneyStrip currentStep="outcome" applicationId={id} />
 
-      {/* SUBHEADER & ACTIONS */}
       <section className="w-full bg-surface-page border-b border-border-subtle">
         <div className="max-w-(--size-content-max) mx-auto px-6 sm:px-12 pt-8 pb-10">
           <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
             <div className="max-w-3xl space-y-2">
               <div className="font-mono text-eyebrow tracking-widest text-action-primary uppercase font-semibold">
-                ACCURACY & LEARNING LOOP
+                REJECTION DIAGNOSIS & OUTCOME LOG
               </div>
               <h1 className="font-sans text-heading-1 text-content-primary tracking-tight font-semibold">
-                Real-World Outcome Log & Odds Calibration
+                {appData?.role_title || 'Target Role'} · {appData?.company_name || 'Company'}
               </h1>
               <p className="text-content-secondary text-body leading-relaxed pt-1 max-w-2xl">
-                Trace compares pre-interview odds and simulated arena scores against verified
-                real-world interview callbacks, rejections, and offers to continuously calibrate
-                prediction models.
+                Evidence-grounded post-mortem derived from your job match, gap analysis, and
+                interview evaluation. Viewing this page does not alter your application outcome.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 pt-2 lg:pt-0">
+            <div className="flex flex-wrap items-center gap-3">
+              {latestSessionId && (
+                <Link
+                  href={`/report/${latestSessionId}`}
+                  className="h-10 px-4 rounded-(--radius-control) border border-border-control bg-surface-raised hover:bg-surface-sunken text-content-primary text-small font-medium transition-all flex items-center gap-2"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>View Interview Report</span>
+                </Link>
+              )}
               <Link
                 href="/dashboard"
-                className="h-10 px-4 rounded-(--radius-control) bg-action-primary hover:bg-action-primary-hover active:scale-[0.99] text-content-on-action text-small font-medium transition-all flex items-center gap-2"
+                className="h-10 px-4 rounded-(--radius-control) bg-action-primary hover:bg-action-primary-hover text-content-on-action text-small font-medium transition-all flex items-center gap-2"
               >
                 <span>View All Applications</span>
                 <ArrowRight className="w-4 h-4" />
@@ -136,370 +209,248 @@ export default function WhyNotPage({ params }: { params: Promise<{ id: string }>
         </div>
       </section>
 
-      {/* KEY METRICS MATRIX (HAIRLINE DIVIDED) */}
       <section className="w-full bg-surface-page border-b border-border-subtle">
         <div className="max-w-(--size-content-max) mx-auto px-6 sm:px-12 py-8">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-0 divide-y sm:divide-y-0 sm:divide-x divide-border-subtle border border-border-subtle bg-surface-raised rounded-(--radius-control) overflow-hidden">
-            {/* Metric 1 */}
-            <div className="p-6 flex flex-col justify-between hover:bg-surface-sunken transition-colors">
-              <div>
-                <div className="flex items-center justify-between text-content-tertiary font-mono text-eyebrow uppercase tracking-wider">
-                  <span>Calibration Accuracy</span>
-                  <CheckCircle2 className="w-4 h-4 text-status-strong-mark" />
-                </div>
-                <div className="mt-3 flex items-baseline gap-2">
-                  <span className="font-mono text-heading-2 font-semibold tracking-tight text-content-primary">
-                    89.4%
-                  </span>
-                  <span className="font-mono text-eyebrow text-status-strong-content bg-status-strong-surface px-1.5 py-0.5 rounded border border-status-strong-border">
-                    ±1.2% Drift
-                  </span>
-                </div>
+            <div className="p-6">
+              <div className="font-mono text-eyebrow uppercase tracking-wider text-content-tertiary">
+                Recorded Outcome
               </div>
-              <p className="mt-4 text-eyebrow leading-snug text-content-tertiary font-mono">
-                Predicted within ±8% of actual stage conversion boundary across verified rounds.
+              <div className="mt-3 font-mono text-heading-2 font-semibold text-content-primary">
+                {outcomeLabel}
+              </div>
+              <p className="mt-2 text-eyebrow text-content-tertiary font-mono">
+                Read-only here; updated only by explicit outcome actions.
               </p>
             </div>
 
-            {/* Metric 2 */}
-            <div className="p-6 flex flex-col justify-between hover:bg-surface-sunken transition-colors">
-              <div>
-                <div className="flex items-center justify-between text-content-tertiary font-mono text-eyebrow uppercase tracking-wider">
-                  <span>Current Target</span>
-                  <Sparkles className="w-4 h-4 text-action-primary" />
-                </div>
-                <div className="mt-3 flex items-baseline gap-2">
-                  <span className="font-mono text-heading-2 font-semibold tracking-tight text-content-primary">
-                    TRC-{id.slice(0, 5).toUpperCase()}
-                  </span>
-                </div>
+            <div className="p-6">
+              <div className="font-mono text-eyebrow uppercase tracking-wider text-content-tertiary">
+                Application ID
               </div>
-              <p className="mt-4 text-eyebrow leading-snug text-content-tertiary font-mono">
-                {appData.title || 'Role'} · {appData.company || 'Company'}
+              <div className="mt-3 font-mono text-heading-2 font-semibold text-content-primary">
+                TRC-{id.slice(0, 5).toUpperCase()}
+              </div>
+              <p className="mt-2 text-eyebrow text-content-tertiary font-mono">
+                {appData?.role_title || 'Role'} · {appData?.company_name || 'Company'}
               </p>
             </div>
 
-            {/* Metric 3 */}
-            <div className="p-6 flex flex-col justify-between hover:bg-surface-sunken transition-colors">
-              <div>
-                <div className="flex items-center justify-between text-content-tertiary font-mono text-eyebrow uppercase tracking-wider">
-                  <span>Offer Realization</span>
-                  <CheckCircle2 className="w-4 h-4 text-status-strong-mark" />
-                </div>
-                <div className="mt-3 flex items-baseline gap-2">
-                  <span className="font-mono text-heading-2 font-semibold tracking-tight text-content-primary">
-                    28.6%
-                  </span>
-                  <span className="font-mono text-eyebrow text-status-strong-content bg-status-strong-surface px-1.5 py-0.5 rounded border border-status-strong-border">
-                    +2.4% Δ
-                  </span>
-                </div>
+            <div className="p-6">
+              <div className="font-mono text-eyebrow uppercase tracking-wider text-content-tertiary">
+                ATS Signal
               </div>
-              <p className="mt-4 text-eyebrow leading-snug text-content-tertiary font-mono">
-                Predicted benchmark: 26.2%. Exceeds traditional market averages.
+              <div className="mt-3 font-mono text-heading-2 font-semibold text-content-primary">
+                {appData?.baseline_ats_score !== null && appData?.baseline_ats_score !== undefined
+                  ? `${appData.baseline_ats_score}%`
+                  : 'N/A'}
+              </div>
+              <p className="mt-2 text-eyebrow text-content-tertiary font-mono">
+                {appData?.tailored_ats_score !== null && appData?.tailored_ats_score !== undefined
+                  ? `Tailored projection: ${appData.tailored_ats_score}%`
+                  : 'No tailored projection recorded'}
               </p>
             </div>
 
-            {/* Metric 4 */}
-            <div className="p-6 flex flex-col justify-between hover:bg-surface-sunken transition-colors">
-              <div>
-                <div className="flex items-center justify-between text-content-tertiary font-mono text-eyebrow uppercase tracking-wider">
-                  <span>Turnaround Latency</span>
-                  <span className="font-mono text-eyebrow text-content-tertiary">MEDIAN</span>
-                </div>
-                <div className="mt-3 flex items-baseline gap-2">
-                  <span className="font-mono text-heading-2 font-semibold tracking-tight text-content-primary">
-                    6.2d
-                  </span>
-                </div>
+            <div className="p-6">
+              <div className="font-mono text-eyebrow uppercase tracking-wider text-content-tertiary">
+                Interview Evidence
               </div>
-              <p className="mt-4 text-eyebrow leading-snug text-content-tertiary font-mono">
-                Median time to feedback for verified tech pipeline candidates.
+              <div className="mt-3 font-mono text-heading-2 font-semibold text-content-primary">
+                {hasEvaluation ? 'Evaluated' : 'None'}
+              </div>
+              <p className="mt-2 text-eyebrow text-content-tertiary font-mono">
+                {hasEvaluation
+                  ? 'Transcript evaluation available for diagnosis.'
+                  : 'Complete a Practice Arena evaluation for deeper diagnosis.'}
               </p>
             </div>
           </div>
         </div>
       </section>
 
-      {/* MAIN SPLIT WORKSPACE: 8 COLS LEDGER / 4 COLS ACCURACY MODEL */}
-      <main id="main-content" className="w-full flex-1 py-10">
-        <div className="max-w-(--size-content-max) mx-auto px-6 sm:px-12 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          {/* LEFT SECTION (8 COLS): APPLICATION SPECIFIC OUTCOME BREAKDOWN */}
-          <section className="lg:col-span-8 flex flex-col gap-6">
-            <div className="flex items-center justify-between pb-3 border-b border-border-subtle">
-              <div>
-                <span className="font-mono text-eyebrow text-action-primary uppercase tracking-wider font-semibold block">
-                  WHY-NOT BREAKDOWN // {appData.company?.toUpperCase() || 'TARGET'}
-                </span>
-                <h2 className="font-sans text-heading-2 font-semibold text-content-primary mt-1">
-                  {outcomeTitle}
+      <main className="max-w-(--size-content-max) mx-auto w-full px-6 sm:px-12 py-10 space-y-8">
+        {autopsy ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <div className="lg:col-span-8 space-y-6">
+              <div className="rounded-xl border border-border-subtle bg-surface-raised p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-eyebrow uppercase tracking-wider text-action-primary font-semibold">
+                    Primary Failure Driver
+                  </span>
+                  <span className="rounded-full border border-status-caution-border bg-status-caution-surface px-3 py-1 font-mono text-eyebrow font-semibold text-status-caution-content">
+                    {DRIVER_LABELS[autopsy.primary_failure_driver]}
+                  </span>
+                </div>
+                <p className="text-body text-content-primary leading-relaxed">
+                  {autopsy.root_cause_summary}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-border-subtle bg-surface-raised p-6 space-y-4">
+                <h2 className="font-sans text-heading-3 font-semibold text-content-primary flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-action-primary" />
+                  <span>Grounded Evidence Points</span>
                 </h2>
+                <ul className="space-y-3">
+                  {autopsy.evidence_points.map((point, idx) => (
+                    <li
+                      key={idx}
+                      className="flex items-start gap-3 text-small text-content-secondary leading-relaxed"
+                    >
+                      <span className="font-mono text-eyebrow text-content-tertiary mt-0.5">
+                        0{idx + 1}
+                      </span>
+                      <span>{point}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <Link
-                href="/dashboard"
-                className="font-mono text-eyebrow text-action-primary hover:underline"
-              >
-                Change status in dashboard →
-              </Link>
             </div>
 
-            {errorMsg ? (
-              <div className="p-4 bg-status-risk-surface border border-status-risk-border text-status-risk-content rounded text-small">
-                {errorMsg}
-              </div>
-            ) : !autopsy ? (
-              <div className="py-8 text-center text-small text-content-tertiary">
-                No autopsy generated yet.
-              </div>
-            ) : (
-              <div className="space-y-6">
-                {/* Autopsy Reasons: each citing factor */}
-                <div className="space-y-3">
-                  <h3 className="font-mono text-eyebrow text-content-tertiary uppercase font-semibold">
-                    Contributing Factors
-                  </h3>
-                  <div className="flex flex-col divide-y divide-border-subtle border border-border-subtle rounded-(--radius-control) bg-surface-raised overflow-hidden">
-                    {autopsy.likely_reasons?.map((item, idx) => (
-                      <div key={idx} className="p-4 hover:bg-surface-sunken transition-colors space-y-1">
-                        <div className="flex items-center justify-between text-eyebrow">
-                          <span className="font-mono text-action-primary uppercase font-semibold">
-                            Likelihood: {item.likelihood}
-                          </span>
-                          <span className="font-mono text-content-tertiary">
-                            Signal {idx + 1}
-                          </span>
-                        </div>
-                        <p className="font-sans text-small text-content-primary font-medium">
-                          {item.reason}
-                        </p>
-                        {item.basis && (
-                          <p className="font-sans text-eyebrow text-content-secondary">
-                            Basis: {item.basis}
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Fix Plan */}
-                {autopsy.fix_plan && autopsy.fix_plan.length > 0 && (
-                  <div className="space-y-3">
-                    <h3 className="font-mono text-eyebrow text-content-tertiary uppercase font-semibold">
-                      Targeted Recovery Plan
-                    </h3>
-                    <div className="p-4 bg-surface-raised border border-border-subtle rounded-(--radius-control) space-y-2">
-                      {autopsy.fix_plan.map((step, idx) => (
-                        <div key={idx} className="flex items-start gap-2.5 text-small">
-                          <span className="font-mono text-action-primary font-semibold shrink-0">
-                            0{idx + 1}.
-                          </span>
-                          <span className="text-content-primary">{step}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Follow-up Email Draft */}
-                {autopsy.followup_email && (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-mono text-eyebrow text-content-tertiary uppercase font-semibold">
-                        Graceful Follow-Up Template
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={copyEmail}
-                        className="text-eyebrow font-mono text-action-primary hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copied ? 'Copied to clipboard' : 'Copy Draft'}</span>
-                      </button>
-                    </div>
-                    <textarea
-                      rows={6}
-                      value={editableEmail}
-                      onChange={(e) => setEditableEmail(e.target.value)}
-                      className="w-full p-4 rounded-(--radius-control) bg-surface-raised border border-border-control font-mono text-small text-content-primary resize-none outline-none focus:border-action-primary"
-                    />
-                  </div>
-                )}
-
-                {/* Closed-Loop Calibration Rating */}
-                <div className="p-4 bg-surface-sunken border border-border-subtle rounded-(--radius-control) space-y-3">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-action-primary" />
-                    <span className="font-sans text-small font-medium text-content-primary">
-                      Did this autopsy match the actual outcome?
+            <div className="lg:col-span-4 space-y-6">
+              <div className="rounded-xl border border-border-subtle bg-surface-raised p-6 space-y-4">
+                <h2 className="font-sans text-heading-3 font-semibold text-content-primary flex items-center gap-2">
+                  <Target className="w-4 h-4 text-action-primary" />
+                  <span>Carry-Over Weak Areas</span>
+                </h2>
+                <div className="flex flex-wrap gap-2">
+                  {autopsy.carry_over_weak_areas.map((area, idx) => (
+                    <span
+                      key={idx}
+                      className="rounded-md border border-border-subtle bg-surface-sunken px-2.5 py-1 text-eyebrow font-mono text-content-primary"
+                    >
+                      {area}
                     </span>
-                  </div>
-                  <p className="text-eyebrow text-content-tertiary">
-                    Your rating calibrates the weighting models for tech freshers.
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleCalibration('yes')}
-                      className={`px-3 py-1.5 rounded font-mono text-eyebrow transition-colors cursor-pointer ${
-                        calibrationAnswer === 'yes'
-                          ? 'bg-status-strong-surface text-status-strong-content border border-status-strong-border font-semibold'
-                          : 'bg-surface-raised border border-border-control text-content-secondary hover:text-content-primary'
-                      }`}
-                    >
-                      Yes, accurate
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCalibration('partly')}
-                      className={`px-3 py-1.5 rounded font-mono text-eyebrow transition-colors cursor-pointer ${
-                        calibrationAnswer === 'partly'
-                          ? 'bg-status-caution-surface text-status-caution-content border border-status-caution-border font-semibold'
-                          : 'bg-surface-raised border border-border-control text-content-secondary hover:text-content-primary'
-                      }`}
-                    >
-                      Partly
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCalibration('no')}
-                      className={`px-3 py-1.5 rounded font-mono text-eyebrow transition-colors cursor-pointer ${
-                        calibrationAnswer === 'no'
-                          ? 'bg-status-risk-surface text-status-risk-content border border-status-risk-border font-semibold'
-                          : 'bg-surface-raised border border-border-control text-content-secondary hover:text-content-primary'
-                      }`}
-                    >
-                      No, missed
-                    </button>
-                  </div>
+                  ))}
                 </div>
               </div>
-            )}
-          </section>
 
-          {/* RIGHT SECTION (4 COLS): ACCURACY MODEL & DRIFT VISUALIZER */}
-          <aside className="lg:col-span-4 flex flex-col gap-6 lg:border-l lg:border-border-subtle lg:pl-8">
-            <div className="space-y-1">
-              <div className="font-mono text-eyebrow tracking-widest text-content-tertiary uppercase font-semibold">
-                ODDS MODEL CALIBRATION // CANDIDATE LEVEL
+              <div className="rounded-xl border border-border-subtle bg-surface-raised p-6 space-y-3">
+                <h2 className="font-sans text-heading-3 font-semibold text-content-primary flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-action-primary" />
+                  <span>Next Arena Drill Focus</span>
+                </h2>
+                <p className="text-small text-content-secondary leading-relaxed">
+                  {autopsy.next_arena_drill_focus}
+                </p>
+                <div className="pt-2 flex flex-col gap-2">
+                  <Link
+                    href={`/prep/${id}`}
+                    className="inline-flex items-center justify-center gap-2 rounded-(--radius-control) border border-border-control bg-surface-page px-4 py-2 text-small font-medium text-content-primary hover:bg-surface-sunken"
+                  >
+                    <span>Open Preparation Drills</span>
+                  </Link>
+                  <Link
+                    href={`/arena/${id}`}
+                    className="inline-flex items-center justify-center gap-2 rounded-(--radius-control) bg-action-primary px-4 py-2 text-small font-medium text-content-on-action hover:bg-action-primary-hover"
+                  >
+                    <span>Practice in Arena</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                </div>
               </div>
-              <h2 className="font-sans text-heading-3 text-content-primary font-semibold">
-                Signal Drift & Error Boundaries
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <div className="lg:col-span-6 rounded-xl border border-border-subtle bg-surface-raised p-6 space-y-4">
+              <h2 className="font-sans text-heading-2 font-semibold text-content-primary">
+                No rejection diagnosis recorded yet
               </h2>
-              <p className="text-eyebrow text-content-tertiary leading-snug">
-                Empirical alignment between Trace simulated probabilities and verified outcomes.
+              <p className="text-small text-content-secondary leading-relaxed">
+                {hasEvaluation
+                  ? 'An interview evaluation is available for this application. You can generate a grounded diagnosis below using your recorded signals.'
+                  : 'No interview evaluation has been completed yet. You can still generate a diagnosis if this application has JD/gap analysis or recruiter feedback, or practice in the Arena first.'}
               </p>
-            </div>
-
-            {/* Visual Drift Chart */}
-            <div className="p-5 border border-border-subtle bg-surface-raised rounded-(--radius-control) space-y-5">
-              <div className="flex items-center justify-between text-eyebrow font-mono text-content-tertiary uppercase">
-                <span>Stage Conversion</span>
-                <span>Simulated vs Real</span>
-              </div>
-
-              {/* Comparison 1 */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-small">
-                  <span className="text-content-primary font-medium">Screen → Tech Screen</span>
-                  <span className="font-mono text-eyebrow text-content-secondary">
-                    85% Pred ·{' '}
-                    <strong className="text-status-strong-content">88% Real</strong>
-                  </span>
-                </div>
-                <div className="h-2 w-full bg-border-subtle rounded-sm overflow-hidden flex">
-                  <div className="h-full bg-border-control" style={{ width: '85%' }} />
-                  <div className="h-full bg-status-strong-mark" style={{ width: '3%' }} />
-                </div>
-              </div>
-
-              {/* Comparison 2 */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-small">
-                  <span className="text-content-primary font-medium">Tech → System Design</span>
-                  <span className="font-mono text-eyebrow text-content-secondary">
-                    62% Pred ·{' '}
-                    <strong className="text-content-primary">60% Real</strong>
-                  </span>
-                </div>
-                <div className="h-2 w-full bg-border-subtle rounded-sm overflow-hidden flex">
-                  <div className="h-full bg-border-control" style={{ width: '60%' }} />
-                  <div className="h-full bg-action-primary" style={{ width: '2%' }} />
-                </div>
-              </div>
-
-              {/* Comparison 3 */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-small">
-                  <span className="text-content-primary font-medium">Final Loop → Offer</span>
-                  <span className="font-mono text-eyebrow text-content-secondary">
-                    26% Pred ·{' '}
-                    <strong className="text-status-strong-content">28.6% Real</strong>
-                  </span>
-                </div>
-                <div className="h-2 w-full bg-border-subtle rounded-sm overflow-hidden flex">
-                  <div className="h-full bg-border-control" style={{ width: '26%' }} />
-                  <div className="h-full bg-status-strong-mark" style={{ width: '2.6%' }} />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-border-subtle text-eyebrow text-content-secondary leading-relaxed font-sans">
-                Cumulative model error:{' '}
-                <span className="font-mono font-medium text-status-strong-content">4.8%</span>{' '}
-                (Inside target ±10% calibration bounds).
+              <div className="flex flex-wrap gap-3 pt-2">
+                <Link
+                  href={`/prep/${id}`}
+                  className="inline-flex items-center gap-2 rounded-(--radius-control) border border-border-control bg-surface-page px-4 py-2 text-small font-medium text-content-primary hover:bg-surface-sunken"
+                >
+                  <span>Back to Prep Room</span>
+                </Link>
+                <Link
+                  href={`/arena/${id}`}
+                  className="inline-flex items-center gap-2 rounded-(--radius-control) bg-action-primary px-4 py-2 text-small font-medium text-content-on-action hover:bg-action-primary-hover"
+                >
+                  <span>Start Practice Arena</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
               </div>
             </div>
 
-            {/* Empirical Needle Movers */}
-            <div className="space-y-3 pt-2">
-              <div className="font-mono text-eyebrow tracking-wider text-content-tertiary uppercase font-semibold">
-                WHAT ACTUALLY MOVED THE NEEDLE
-              </div>
-              <div className="border border-border-subtle bg-surface-raised divide-y divide-border-subtle rounded-(--radius-control)">
-                <div className="p-3.5 space-y-1 hover:bg-surface-sunken transition-colors">
-                  <div className="flex items-center justify-between text-small font-medium text-content-primary">
-                    <span>1. Tailored Caching & DB Specs</span>
-                    <span className="font-mono text-status-strong-content bg-status-strong-surface px-1 py-0.5 rounded text-eyebrow font-semibold">
-                      +32% Lift
-                    </span>
-                  </div>
-                  <p className="text-eyebrow text-content-tertiary leading-snug">
-                    Specific mentions of connection pool saturation yielded 3 callbacks vs 0 on
-                    generic resumes.
-                  </p>
-                </div>
+            <form
+              onSubmit={handleGenerateDiagnosis}
+              className="lg:col-span-6 rounded-xl border border-border-subtle bg-surface-raised p-6 space-y-4"
+            >
+              <h3 className="font-sans text-heading-3 font-semibold text-content-primary">
+                Generate Grounded Diagnosis
+              </h3>
 
-                <div className="p-3.5 space-y-1 hover:bg-surface-sunken transition-colors">
-                  <div className="flex items-center justify-between text-small font-medium text-content-primary">
-                    <span>2. Pacing Practice (130-145 WPM)</span>
-                    <span className="font-mono text-status-strong-content bg-status-strong-surface px-1 py-0.5 rounded text-eyebrow font-semibold">
-                      0% Drop
-                    </span>
-                  </div>
-                  <p className="text-eyebrow text-content-tertiary leading-snug">
-                    Voice Arena pacing practice prevented rambling during behavioral screens.
-                  </p>
+              {submitError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-status-risk-border bg-status-risk-surface px-3 py-2 text-small text-status-risk-content"
+                >
+                  {submitError}
                 </div>
+              )}
+
+              <div>
+                <label className="block text-eyebrow font-mono uppercase tracking-wider text-content-tertiary mb-1.5">
+                  Stage Reached
+                </label>
+                <select
+                  value={stageReached}
+                  onChange={(e) => setStageReached(e.target.value)}
+                  className="w-full rounded-(--radius-control) border border-border-control bg-surface-page px-3 py-2 text-small text-content-primary"
+                >
+                  {STAGES.map((stage) => (
+                    <option key={stage.value} value={stage.value}>
+                      {stage.label}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </div>
-          </aside>
-        </div>
+
+              <div>
+                <label className="block text-eyebrow font-mono uppercase tracking-wider text-content-tertiary mb-1.5">
+                  Recruiter Feedback (optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={recruiterFeedback}
+                  onChange={(e) => setRecruiterFeedback(e.target.value)}
+                  placeholder="Any specific feedback shared by the recruiter..."
+                  className="w-full rounded-(--radius-control) border border-border-control bg-surface-page px-3 py-2 text-small text-content-primary"
+                />
+              </div>
+
+              <div>
+                <label className="block text-eyebrow font-mono uppercase tracking-wider text-content-tertiary mb-1.5">
+                  Self Reflection (optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={selfReflection}
+                  onChange={(e) => setSelfReflection(e.target.value)}
+                  placeholder="Where did you feel stuck or uncertain?"
+                  className="w-full rounded-(--radius-control) border border-border-control bg-surface-page px-3 py-2 text-small text-content-primary"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full rounded-(--radius-control) bg-action-primary px-4 py-2.5 text-small font-medium text-content-on-action hover:bg-action-primary-hover disabled:opacity-50 cursor-pointer"
+              >
+                {submitting ? 'Generating Diagnosis...' : 'Generate Diagnosis'}
+              </button>
+            </form>
+          </div>
+        )}
       </main>
-
-      {/* BOTTOM SYSTEM STATUS STRIP */}
-      <section className="w-full bg-surface-sunken border-t border-border-subtle py-3 text-eyebrow font-mono text-content-tertiary">
-        <div className="max-w-(--size-content-max) mx-auto px-6 sm:px-12 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-status-strong-mark" />
-            <span>CONTINUOUS INFERENCE ACTIVE: MODEL AUTO-CALIBRATES UPON OFFER CONFIRMATION</span>
-          </div>
-          <div>
-            <span>LOCAL DATA STORE ENCRYPTED</span>
-          </div>
-        </div>
-      </section>
-
-      {toastMessage && <Toast message={toastMessage} onClose={() => setToastMessage(null)} />}
     </div>
   );
 }

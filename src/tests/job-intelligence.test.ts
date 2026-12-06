@@ -127,4 +127,163 @@ describe('Job Intelligence Engine', () => {
       })
     ).rejects.toThrow('Schema mismatch');
   });
+
+  it('applies metadataHints for missing, empty, or placeholder company/role while preserving grounded values', () => {
+    const withPlaceholders = normalizeAndValidateJobSpec(
+      {
+        company_name: 'Unknown Company',
+        role_title: 'Unknown Role',
+        required_skills: ['TypeScript'],
+        responsibilities: ['Build APIs'],
+      },
+      'Looking for a Backend Engineer to build TypeScript APIs.',
+      { company: 'RealCorp', title: 'Backend Engineer' }
+    );
+    expect(withPlaceholders.company_name).toBe('RealCorp');
+    expect(withPlaceholders.role_title).toBe('Backend Engineer');
+
+    const withEmpty = normalizeAndValidateJobSpec(
+      {
+        company_name: '   ',
+        role_title: 'N/A',
+        required_skills: ['TypeScript'],
+      },
+      'TypeScript role',
+      { company: 'HintCo', title: 'Systems Engineer' }
+    );
+    expect(withEmpty.company_name).toBe('HintCo');
+    expect(withEmpty.role_title).toBe('Systems Engineer');
+
+    const withGrounded = normalizeAndValidateJobSpec(
+      {
+        company_name: 'Acme Cloud',
+        role_title: 'Staff Engineer',
+        required_skills: ['TypeScript'],
+      },
+      'Acme Cloud is hiring a Staff Engineer with TypeScript.',
+      { company: 'OtherCorp', title: 'Other Title' }
+    );
+    expect(withGrounded.company_name).toBe('Acme Cloud');
+    expect(withGrounded.role_title).toBe('Staff Engineer');
+
+    const genuinelyUnknown = normalizeAndValidateJobSpec(
+      {
+        company_name: 'Unknown Company',
+        role_title: 'Unknown Role',
+        required_skills: ['TypeScript'],
+      },
+      'Hiring someone with TypeScript skills.'
+    );
+    expect(genuinelyUnknown.company_name).toBe('Unknown Company');
+    expect(genuinelyUnknown.role_title).toBe('Unknown Role');
+    expect(genuinelyUnknown.extraction_quality.missing_information).toEqual(
+      expect.arrayContaining(['company_name', 'role_title'])
+    );
+  });
+
+  it('rejects single-word or unrelated evidence excerpts while preserving genuine multi-word, punctuated, and short technical phrases', () => {
+    const source =
+      'We are looking for a great team player. We use Kubernetes for staging. Must have: TypeScript, PostgreSQL! Experience with Go, gRPC and C++ is required.';
+
+    const spec = normalizeAndValidateJobSpec(
+      {
+        company_name: 'Acme',
+        role_title: 'Backend Engineer',
+        required_skills: ['TypeScript', 'PostgreSQL', 'Go', 'C++'],
+        evidence_excerpts: [
+          {
+            requirement: 'Kubernetes',
+            category: 'must_have',
+            excerpt: 'Must have 10 years Kubernetes with team',
+          },
+          {
+            requirement: 'Kubernetes',
+            category: 'must_have',
+            excerpt: 'Must have 10 years Kubernetes and Rust',
+          },
+          {
+            requirement: 'Kubernetes',
+            category: 'must_have',
+            excerpt: 'Must have TypeScript and PostgreSQL',
+          },
+          {
+            requirement: 'TypeScript',
+            category: 'must_have',
+            excerpt: 'Must have TypeScript PostgreSQL',
+          },
+          {
+            requirement: 'Go',
+            category: 'must_have',
+            excerpt: 'Go, gRPC',
+          },
+          {
+            requirement: 'C++',
+            category: 'must_have',
+            excerpt: 'C++',
+          },
+        ],
+      },
+      source
+    );
+
+    expect(spec.evidence_excerpts).toHaveLength(3);
+    expect(spec.evidence_excerpts.map((e) => e.requirement)).toEqual([
+      'TypeScript',
+      'Go',
+      'C++',
+    ]);
+  });
+
+  it('does not promote tools_and_technologies or responsibility-only tech into required_skills and reports honest confidence', () => {
+    const toolsOnly = normalizeAndValidateJobSpec(
+      {
+        company_name: 'OpsCo',
+        role_title: 'Coordinator',
+        required_skills: [],
+        tools_and_technologies: ['Excel', 'Slack'],
+        responsibilities: [],
+      },
+      'OpsCo Coordinator using Excel and Slack for daily coordination across internal teams.'
+    );
+    expect(toolsOnly.required_skills).toEqual([]);
+    expect(toolsOnly.tools_and_technologies).toEqual(['Excel', 'Slack']);
+    expect(toolsOnly.extraction_quality.confidence).toBe('low');
+    expect(toolsOnly.extraction_quality.missing_information).toContain('required_skills');
+
+    const preferredOnly = normalizeAndValidateJobSpec(
+      {
+        company_name: 'FlexCo',
+        role_title: 'Developer',
+        required_skills: [],
+        preferred_skills: ['Redis'],
+        responsibilities: ['Maintain backend microservices and monitor latency'],
+      },
+      'FlexCo Developer maintaining backend microservices and monitoring latency. Nice to have: Redis.'
+    );
+    expect(preferredOnly.required_skills).toEqual([]);
+    expect(preferredOnly.preferred_skills).toEqual(['Redis']);
+    expect(preferredOnly.extraction_quality.confidence).toBe('medium');
+
+    const respOnlyTech = normalizeAndValidateJobSpec(
+      {
+        company_name: 'WebCo',
+        role_title: 'Engineer',
+        required_skills: [],
+        responsibilities: ['Deploy services on Kubernetes and Docker'],
+      },
+      'WebCo Engineer who will deploy services on Kubernetes and Docker in production.'
+    );
+    expect(respOnlyTech.required_skills).toEqual([]);
+    expect(respOnlyTech.responsibilities).toEqual(['Deploy services on Kubernetes and Docker']);
+
+    const vague = normalizeAndValidateJobSpec(
+      {
+        company_name: 'Unknown Company',
+        role_title: 'Unknown Role',
+      },
+      'Short vague JD looking for a motivated person.'
+    );
+    expect(vague.extraction_quality.confidence).toBe('low');
+    expect(vague.extraction_quality.warnings.length).toBeGreaterThan(0);
+  });
 });

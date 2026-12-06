@@ -2,6 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import {
+  assessTranscriptSufficiency,
+  MIN_SUBSTANTIVE_CANDIDATE_TURNS,
+} from '@/lib/intelligence/interview-evidence';
 
 export interface ArenaTurn {
   role: 'user' | 'interviewer';
@@ -100,7 +104,6 @@ export function TextArenaPanel({
         body: JSON.stringify({
           sessionId,
           applicationId,
-          transcript,
         }),
       });
 
@@ -139,7 +142,12 @@ export function TextArenaPanel({
           )}
           <button
             type="button"
-            disabled={isEvaluating || transcript.length < 2}
+            disabled={isEvaluating || !assessTranscriptSufficiency(transcript).sufficient}
+            title={
+              !assessTranscriptSufficiency(transcript).sufficient
+                ? `Provide at least ${MIN_SUBSTANTIVE_CANDIDATE_TURNS} substantive responses before scoring`
+                : undefined
+            }
             onClick={handleFinishAndScore}
             className="rounded-xl bg-action-primary px-4 py-1.5 text-xs font-semibold text-content-on-action hover:opacity-95 disabled:opacity-50 cursor-pointer"
           >

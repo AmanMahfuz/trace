@@ -409,7 +409,17 @@ describe('Phase 4B Preparation API, Pipeline, Interviewer & Evaluation Integrati
     const basePlan = makeBasePlan();
 
     mockSessionSelectSingle.mockResolvedValueOnce({
-      data: { id: SESSION_ID, application_id: APP_ID, evaluation_json: null },
+      data: {
+        id: SESSION_ID,
+        application_id: APP_ID,
+        transcript_json: [
+          { role: 'interviewer', text: 'Tell me about TelemetryRouter.' },
+          { role: 'user', text: 'I built TelemetryRouter in TypeScript using strict union types.' },
+          { role: 'interviewer', text: 'How did you index PostgreSQL?' },
+          { role: 'user', text: 'I tried adding an index on created_at without checking selectivity.' },
+        ],
+        evaluation_json: null,
+      },
       error: null,
     });
     mockAppSelectSingle.mockResolvedValueOnce({
@@ -483,7 +493,17 @@ describe('Phase 4B Preparation API, Pipeline, Interviewer & Evaluation Integrati
 
   it('does not invalidate a saved evaluation if prep reconciliation fails', async () => {
     mockSessionSelectSingle.mockResolvedValueOnce({
-      data: { id: SESSION_ID, application_id: APP_ID, evaluation_json: null },
+      data: {
+        id: SESSION_ID,
+        application_id: APP_ID,
+        transcript_json: [
+          { role: 'interviewer', text: 'Tell me about your backend work.' },
+          { role: 'user', text: 'I built TypeScript REST services with PostgreSQL connection pooling.' },
+          { role: 'interviewer', text: 'How did you test failover?' },
+          { role: 'user', text: 'We simulated primary failover and verified retry backoff behavior.' },
+        ],
+        evaluation_json: null,
+      },
       error: null,
     });
     mockAppSelectSingle.mockResolvedValueOnce({
