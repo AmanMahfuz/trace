@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "next dev",
     "build:engine": "esbuild packages/engine/src/index.ts --bundle --format=esm --platform=neutral --target=es2022 --outfile=supabase/functions/_shared/engine.js",
-    "build": "npm run build:engine && next build --webpack",
+    "build": "npm run build:engine && next build",
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",

@@ -1,5 +1,13 @@
 import { createClient } from '@/lib/supabase/server';
 import { generateTruthfulDiffs } from '@/lib/tailoring/generateDiffs';
+import { normalizeAndValidateCandidateProfile } from '@/lib/intelligence/candidate';
+import { evaluateCandidateJobMatch } from '@/lib/intelligence/matching';
+import { generatePreparationPlan } from '@/lib/intelligence/preparation';
+import {
+  JobSpecSchema,
+  PreparationPlanSchema,
+  type MatchAnalysis,
+} from '@/lib/schemas/ingest';
 
 export type PipelineStepKey =
   | 'parse_jd'
@@ -29,7 +37,8 @@ async function recordStep(
     status,
     output,
     error: errorMsg ?? null,
-    completed_at: status === 'completed' || status === 'failed' ? new Date().toISOString() : null,
+    completed_at:
+      status === 'completed' || status === 'failed' ? new Date().toISOString() : null,
   });
 }
 
@@ -41,6 +50,7 @@ export async function executeJobAgentPipeline(params: {
   baselineAtsScore: number;
   framingGaps: string[];
   trueGaps: string[];
+  matchAnalysis?: MatchAnalysis;
 }) {
   const supabase = await createClient();
 
@@ -120,12 +130,79 @@ export async function executeJobAgentPipeline(params: {
       });
     }
 
-    // 3. Finalize prep context
-    if (runId) {
-      await recordStep(supabase, runId, 'seed_prep_context', 'completed', {
-        application_id: params.applicationId,
-      });
+    // 3. Best-effort preparation plan generation (never blocks ingestion on AI failure)
+    let prepSeeded = false;
+    try {
+      const { data: existingApp } = await supabase
+        .from('applications')
+        .select('prep_plan_json')
+        .eq('id', params.applicationId)
+        .eq('user_id', params.userId)
+        .maybeSingle();
 
+      const existingParsed = PreparationPlanSchema.safeParse(existingApp?.prep_plan_json);
+      const previousPlan = existingParsed.success ? existingParsed.data : null;
+
+      // Do not overwrite an existing non-empty plan during ingestion/retry
+      if (previousPlan && previousPlan.drills.length > 0) {
+        prepSeeded = true;
+        if (runId) {
+          await recordStep(supabase, runId, 'seed_prep_context', 'completed', {
+            application_id: params.applicationId,
+            preserved_existing: true,
+            drills_count: previousPlan.drills.length,
+          });
+        }
+      } else {
+        const profile = normalizeAndValidateCandidateProfile(
+          params.canonicalProfile.parsed_json
+        );
+        const jobSpec = JobSpecSchema.parse(params.parsedJd);
+        const matchAnalysis =
+          params.matchAnalysis ?? evaluateCandidateJobMatch({ profile, jobSpec });
+
+        const prepPlan = await generatePreparationPlan({
+          applicationId: params.applicationId,
+          profile,
+          jobSpec,
+          matchAnalysis,
+          previousPlan,
+          userId: params.userId,
+        });
+
+        await supabase
+          .from('applications')
+          .update({ prep_plan_json: prepPlan })
+          .eq('id', params.applicationId)
+          .eq('user_id', params.userId);
+
+        prepSeeded = true;
+
+        if (runId) {
+          await recordStep(supabase, runId, 'seed_prep_context', 'completed', {
+            application_id: params.applicationId,
+            drills_generated: prepPlan.drills.length,
+            status_note: prepPlan.status_note,
+          });
+        }
+      }
+    } catch (prepErr: unknown) {
+      const prepMessage =
+        prepErr instanceof Error ? prepErr.message : 'Preparation plan generation failed';
+      console.warn('Best-effort prep seeding failed:', prepMessage);
+      if (runId) {
+        await recordStep(
+          supabase,
+          runId,
+          'seed_prep_context',
+          'failed',
+          { application_id: params.applicationId },
+          prepMessage
+        );
+      }
+    }
+
+    if (runId) {
       await supabase
         .from('pipeline_runs')
         .update({
@@ -137,7 +214,12 @@ export async function executeJobAgentPipeline(params: {
         .eq('user_id', params.userId);
     }
 
-    return { pipelineRunId: runId, autoTailored, status: 'completed' as const };
+    return {
+      pipelineRunId: runId,
+      autoTailored,
+      prepSeeded,
+      status: 'completed' as const,
+    };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Pipeline execution error';
     if (runId) {

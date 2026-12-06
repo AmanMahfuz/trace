@@ -3,6 +3,8 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { buildInterviewerPrompt } from '@/lib/prompts/interviewer';
+import { buildPreparationContext } from '@/lib/intelligence/preparation';
+import { MatchAnalysisSchema, PreparationPlanSchema } from '@/lib/schemas/ingest';
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '',
@@ -51,7 +53,7 @@ export async function POST(req: Request) {
           .single(),
         supabase
           .from('applications')
-          .select('id, locked_resume_snapshot, parsed_jd_json, gap_analysis_json, canonical_profile_id')
+          .select('id, locked_resume_snapshot, parsed_jd_json, gap_analysis_json, prep_plan_json, canonical_profile_id')
           .eq('id', body.applicationId)
           .eq('user_id', user.id)
           .single(),
@@ -100,12 +102,20 @@ export async function POST(req: Request) {
       ? (profile.carry_over_weak_areas as string[])
       : [];
 
+    const parsedPrep = PreparationPlanSchema.safeParse(app.prep_plan_json);
+    const parsedMatch = MatchAnalysisSchema.safeParse(app.gap_analysis_json);
+    const prepContext = buildPreparationContext(
+      parsedPrep.success ? parsedPrep.data : null,
+      parsedMatch.success ? parsedMatch.data : null
+    );
+
     const baseSystemInstruction = buildInterviewerPrompt(
       resumeContext ?? {},
       (app.parsed_jd_json as Record<string, unknown>) ?? {},
       trueGaps,
       persona,
-      carryOverWeakAreas
+      carryOverWeakAreas,
+      prepContext
     );
 
     const existingTranscript: TranscriptTurn[] = Array.isArray(session.transcript_json)

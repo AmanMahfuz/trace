@@ -270,6 +270,7 @@ export async function POST(req: Request) {
       baselineAtsScore: matchAnalysis.overall_score ?? 0,
       framingGaps: matchAnalysis.framing_gaps,
       trueGaps: matchAnalysis.true_gaps,
+      matchAnalysis,
     });
 
     return NextResponse.json({

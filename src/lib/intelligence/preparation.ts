@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { generateJSON } from '@/lib/ai/provider';
+import { normalizeSkillName } from '@/lib/intelligence/candidate';
 import { containsSkillToken } from '@/lib/intelligence/matching';
 import {
   PreparationPlanSchema,
@@ -150,6 +151,7 @@ STRICT RULES:
 4. NEVER produce generic tasks like "Study Python", "Learn databases", or "Review TypeScript".
 5. Every drill MUST require an observable demonstration: an architecture explanation, coding exercise, debugging walkthrough, schema/API design decision, or verifiable artifact.
 6. Provide 2–4 concrete, testable 'evaluation_criteria' per drill.
+7. Set 'target_skill' to a SINGLE atomic skill per drill (e.g., "PostgreSQL", not "TypeScript, Python"). Split multi-skill requirements into separate atomic drills.
 `.trim();
 
 export async function generatePreparationPlan(params: {
@@ -251,24 +253,87 @@ export async function generatePreparationPlan(params: {
     throw new Error('Preparation model produced only generic or invalid drills.');
   }
 
-  const previousByKey = new Map<string, PreparationDrill>();
-  if (previousPlan) {
-    for (const prev of previousPlan.drills) {
-      const key = (prev.target_skill ?? prev.target_claim ?? prev.title).toLowerCase();
-      previousByKey.set(key, prev);
+  const availablePrevious = previousPlan ? [...previousPlan.drills] : [];
+  const consumedPreviousIds = new Set<string>();
+  const usedIds = new Set<string>();
+
+  const findAndConsumePreviousDrill = (
+    d: z.infer<typeof GeneratedDrillSchema>
+  ): PreparationDrill | undefined => {
+    const normSkill = (d.target_skill ?? '').trim().toLowerCase();
+    const normTitle = d.title.trim().toLowerCase();
+    const normClaim = (d.target_claim ?? '').trim().toLowerCase();
+
+    // Pass 1: exact (target_skill, title) match
+    let match = availablePrevious.find(
+      (p) =>
+        !consumedPreviousIds.has(p.id) &&
+        (p.target_skill ?? '').trim().toLowerCase() === normSkill &&
+        p.title.trim().toLowerCase() === normTitle
+    );
+
+    // Pass 2: exact (target_skill, target_claim) match when target_claim is present
+    if (!match && normClaim) {
+      match = availablePrevious.find(
+        (p) =>
+          !consumedPreviousIds.has(p.id) &&
+          (p.target_skill ?? '').trim().toLowerCase() === normSkill &&
+          (p.target_claim ?? '').trim().toLowerCase() === normClaim
+      );
     }
-  }
+
+    // Pass 3: fallback to unconsumed drill with same target_skill or target_claim/title
+    if (!match) {
+      const fallbackKey = (d.target_skill ?? d.target_claim ?? d.title).trim().toLowerCase();
+      match = availablePrevious.find(
+        (p) =>
+          !consumedPreviousIds.has(p.id) &&
+          (p.target_skill ?? p.target_claim ?? p.title).trim().toLowerCase() === fallbackKey
+      );
+    }
+
+    if (match) {
+      consumedPreviousIds.add(match.id);
+    }
+    return match;
+  };
+
+  const allocateUniqueId = (
+    preferredId: string | undefined,
+    idx: number,
+    d: z.infer<typeof GeneratedDrillSchema>
+  ): string => {
+    if (preferredId && !usedIds.has(preferredId)) {
+      usedIds.add(preferredId);
+      return preferredId;
+    }
+    const slug =
+      (d.target_skill ?? d.target_claim ?? d.title)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 32) || 'core';
+    const base = `drill-${idx + 1}-${slug}`;
+    let candidate = base;
+    let suffix = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
 
   const drills: PreparationDrill[] = filtered.map((d, idx) => {
-    const key = (d.target_skill ?? d.target_claim ?? d.title).toLowerCase();
-    const existing = previousByKey.get(key);
+    const existing = findAndConsumePreviousDrill(d);
+    const id = allocateUniqueId(existing?.id, idx, d);
     const verifiedEvidence = sanitizeCandidateEvidence(
       d.source_candidate_evidence,
       profileCorpus
     );
 
     return {
-      id: existing?.id ?? `drill-${idx + 1}-${(d.target_skill ?? 'core').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      id,
       title: d.title.trim(),
       target_skill: d.target_skill?.trim() || null,
       target_claim: d.target_claim?.trim() || null,
@@ -299,9 +364,30 @@ export async function generatePreparationPlan(params: {
   });
 }
 
+/**
+ * Splits comma/semicolon/"and"-separated multi-skill strings into normalized atomic skill tokens.
+ */
+export function parseTargetSkills(targetSkill: string | null | undefined): string[] {
+  if (!targetSkill || !targetSkill.trim()) return [];
+  const parts = targetSkill
+    .split(/[,;]|\s+and\s+|\s*&\s*/i)
+    .map((p) => normalizeSkillName(p))
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const skill of parts) {
+    const key = skill.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(skill);
+    }
+  }
+  return unique;
+}
+
 function getDrillMatchTokens(drill: PreparationDrill): string[] {
-  const tokens: string[] = [];
-  if (drill.target_skill) tokens.push(drill.target_skill);
+  const tokens: string[] = [...parseTargetSkills(drill.target_skill)];
   if (drill.target_claim) {
     const claimWords = drill.target_claim
       .split(/[^a-zA-Z0-9+.#]+/)
@@ -311,38 +397,33 @@ function getDrillMatchTokens(drill: PreparationDrill): string[] {
   return Array.from(new Set(tokens));
 }
 
-function findMatchingEvidence(
-  texts: string[],
-  drill: PreparationDrill
-): string | null {
-  const skill = drill.target_skill;
-  if (skill) {
+function findTokenMatchInTexts(texts: string[], skill: string): string | null {
+  for (const text of texts) {
+    if (containsSkillToken(text, skill)) {
+      return text;
+    }
+  }
+  return null;
+}
+
+function findClaimMatchInTexts(texts: string[], targetClaim: string | null): string | null {
+  if (!targetClaim) return null;
+  const claimWords = targetClaim
+    .split(/[^a-zA-Z0-9+.#]+/)
+    .filter((w) => w.length >= 4);
+  if (claimWords.length >= 2) {
     for (const text of texts) {
-      if (containsSkillToken(text, skill)) {
-        return text;
-      }
+      const hits = claimWords.filter((w) => containsSkillToken(text, w)).length;
+      if (hits >= 2) return text;
     }
   }
-
-  // Fallback to multi-token match on target_claim (require >= 2 meaningful tokens to avoid ambiguity)
-  if (drill.target_claim) {
-    const claimWords = drill.target_claim
-      .split(/[^a-zA-Z0-9+.#]+/)
-      .filter((w) => w.length >= 4);
-    if (claimWords.length >= 2) {
-      for (const text of texts) {
-        const hits = claimWords.filter((w) => containsSkillToken(text, w)).length;
-        if (hits >= 2) return text;
-      }
-    }
-  }
-
   return null;
 }
 
 /**
  * Pure deterministic reconciliation between a PreparationPlan and an InterviewEvaluation.
  * High overall_score alone NEVER demonstrates drills; each drill requires skill/claim-specific evidence.
+ * Multi-skill drills (e.g. "TypeScript, Python") require evidence for EVERY target skill to become demonstrated.
  */
 export function reconcilePrepWithEvaluation(params: {
   plan: PreparationPlan;
@@ -359,24 +440,92 @@ export function reconcilePrepWithEvaluation(params: {
   const strengthTexts = evaluation.verified_strengths;
 
   const updatedDrills: PreparationDrill[] = plan.drills.map((drill) => {
-    const weaknessHit = findMatchingEvidence(weaknessTexts, drill);
-    if (weaknessHit) {
+    const targetSkills = parseTargetSkills(drill.target_skill);
+
+    if (targetSkills.length > 0) {
+      // 1. Check if ANY required target skill is flagged in exposed_weaknesses / actionable_drills
+      const weaknessHits: Array<{ skill: string; text: string }> = [];
+      for (const skill of targetSkills) {
+        const hit = findTokenMatchInTexts(weaknessTexts, skill);
+        if (hit) weaknessHits.push({ skill, text: hit });
+      }
+
+      if (weaknessHits.length > 0) {
+        const summary =
+          targetSkills.length === 1
+            ? weaknessHits[0].text
+            : `Weakness exposed for ${weaknessHits.map((w) => w.skill).join(', ')}: ${weaknessHits[0].text}`;
+        return {
+          ...drill,
+          competency_status: 'needs_work',
+          verified_by_session_id: sessionId,
+          evidence_summary: summary,
+          last_evaluated_at: evaluatedAt,
+        };
+      }
+
+      // 2. Check verified_strengths per atomic target skill
+      const strengthHits: Array<{ skill: string; text: string }> = [];
+      const missingStrengths: string[] = [];
+      for (const skill of targetSkills) {
+        const hit = findTokenMatchInTexts(strengthTexts, skill);
+        if (hit) {
+          strengthHits.push({ skill, text: hit });
+        } else {
+          missingStrengths.push(skill);
+        }
+      }
+
+      if (strengthHits.length === targetSkills.length) {
+        // Every required target skill is supported by verified evidence
+        return {
+          ...drill,
+          competency_status: 'demonstrated',
+          verified_by_session_id: sessionId,
+          evidence_summary:
+            targetSkills.length === 1
+              ? strengthHits[0].text
+              : Array.from(new Set(strengthHits.map((s) => s.text))).join(' | '),
+          last_evaluated_at: evaluatedAt,
+        };
+      }
+
+      if (strengthHits.length > 0 && missingStrengths.length > 0) {
+        // Partial evidence on multi-skill drill: preserve non-demonstrated status and record distinction
+        return {
+          ...drill,
+          competency_status:
+            drill.competency_status === 'demonstrated'
+              ? 'needs_reassessment'
+              : drill.competency_status,
+          verified_by_session_id: sessionId,
+          evidence_summary: `Partial evidence: ${strengthHits.map((s) => s.skill).join(', ')} demonstrated; unverified for: ${missingStrengths.join(', ')}.`,
+          last_evaluated_at: evaluatedAt,
+        };
+      }
+
+      return drill;
+    }
+
+    // Fallback for claim-only drills (target_skill is null)
+    const claimWeakness = findClaimMatchInTexts(weaknessTexts, drill.target_claim);
+    if (claimWeakness) {
       return {
         ...drill,
         competency_status: 'needs_work',
         verified_by_session_id: sessionId,
-        evidence_summary: weaknessHit,
+        evidence_summary: claimWeakness,
         last_evaluated_at: evaluatedAt,
       };
     }
 
-    const strengthHit = findMatchingEvidence(strengthTexts, drill);
-    if (strengthHit) {
+    const claimStrength = findClaimMatchInTexts(strengthTexts, drill.target_claim);
+    if (claimStrength) {
       return {
         ...drill,
         competency_status: 'demonstrated',
         verified_by_session_id: sessionId,
-        evidence_summary: strengthHit,
+        evidence_summary: claimStrength,
         last_evaluated_at: evaluatedAt,
       };
     }

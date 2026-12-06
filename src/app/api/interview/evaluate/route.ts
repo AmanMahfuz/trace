@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { adaptPreparationPlan } from '@/lib/intelligence/preparation';
+import {
+  InterviewEvaluationSchema,
+  PreparationPlanSchema,
+} from '@/lib/schemas/ingest';
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '',
@@ -65,7 +70,7 @@ export async function POST(req: Request) {
           .single(),
         supabase
           .from('applications')
-          .select('locked_resume_snapshot, parsed_jd_json, gap_analysis_json, canonical_profile_id')
+          .select('locked_resume_snapshot, parsed_jd_json, gap_analysis_json, prep_plan_json, canonical_profile_id')
           .eq('id', body.applicationId)
           .eq('user_id', user.id)
           .single(),
@@ -162,6 +167,33 @@ export async function POST(req: Request) {
         { error: updateErr.message ?? 'Failed to persist evaluation' },
         { status: 500 }
       );
+    }
+
+    // Best-effort preparation reconciliation: never invalidate a saved evaluation if prep update fails
+    try {
+      const parsedPrep = PreparationPlanSchema.safeParse(app.prep_plan_json);
+      if (parsedPrep.success) {
+        const parsedEval = InterviewEvaluationSchema.parse(evaluation);
+        const adaptedPlan = adaptPreparationPlan({
+          previousPlan: parsedPrep.data,
+          evaluation: parsedEval,
+          sessionId: body.sessionId,
+        });
+        const { error: prepUpdateErr } = await supabase
+          .from('applications')
+          .update({
+            prep_plan_json: adaptedPlan,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', body.applicationId)
+          .eq('user_id', user.id);
+
+        if (prepUpdateErr) {
+          console.error('Best-effort prep reconciliation DB error:', prepUpdateErr.message);
+        }
+      }
+    } catch (prepErr) {
+      console.error('Best-effort prep reconciliation failed:', prepErr);
     }
 
     return NextResponse.json({ evaluation });

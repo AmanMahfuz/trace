@@ -6,6 +6,8 @@ import { createClient } from '@/lib/supabase/client';
 import { EligibilitySection } from '@/components/EligibilitySection';
 import { ProcessTimeline, ProcessStagesData } from '@/components/ProcessTimeline';
 import { EligibilityCriteria, EligibilityItem, UserProfile } from '@/lib/eligibility';
+import { PreparationWorkspace } from '@/components/prep/PreparationWorkspace';
+import { PreparationPlanSchema, type PreparationPlan } from '@/lib/schemas/ingest';
 import { AppHeader } from '@/design-system/patterns/AppHeader';
 import { JourneyStrip } from '@/design-system/patterns/JourneyStrip';
 import { Dialog } from '@/design-system/patterns/Dialog';
@@ -161,9 +163,10 @@ export default function PrepPage() {
   const [canonicalProfile, setCanonicalProfile] = useState<CanonicalProfileJson | null>(null);
   const [editableProfile, setEditableProfile] = useState<CanonicalProfileJson | null>(null);
   const [diffs, setDiffs] = useState<ResumeDiffRow[]>([]);
+  const [prepPlan, setPrepPlan] = useState<PreparationPlan | null>(null);
   const [updatingDiffId, setUpdatingDiffId] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'changes' | 'original' | 'tailored'>('changes');
+  const [activeTab, setActiveTab] = useState<'prep' | 'changes' | 'original' | 'tailored'>('prep');
   const [correctionTarget, setCorrectionTarget] = useState<{ bulletId: string; text: string } | null>(null);
   const [correctionInput, setCorrectionInput] = useState('');
   const [corrections, setCorrections] = useState<Record<string, string>>({});
@@ -224,7 +227,7 @@ export default function PrepPage() {
           supabase
             .from('applications')
             .select(
-              'id, company_name, role_title, job_url, parsed_jd_json, baseline_ats_score, tailored_ats_score, gap_analysis_json, locked_resume_snapshot, eligibility, eligibility_skipped, process_stages, canonical_profile_id, canonical_profiles(id, title, parsed_json)'
+              'id, company_name, role_title, job_url, parsed_jd_json, baseline_ats_score, tailored_ats_score, gap_analysis_json, prep_plan_json, locked_resume_snapshot, eligibility, eligibility_skipped, process_stages, canonical_profile_id, canonical_profiles(id, title, parsed_json)'
             )
             .eq('id', id)
             .eq('user_id', user.id)
@@ -302,6 +305,8 @@ export default function PrepPage() {
         setCanonicalProfile(resolvedProfile);
         setEditableProfile((prev) => prev ?? resolvedProfile);
         setDiffs((diffRows as ResumeDiffRow[] | null) ?? []);
+        const parsedPrep = PreparationPlanSchema.safeParse(appData.prep_plan_json);
+        setPrepPlan(parsedPrep.success ? parsedPrep.data : null);
         setFetchError(null);
 
         const isPipelineActive =
@@ -1004,8 +1009,19 @@ export default function PrepPage() {
 
             {/* RIGHT PANE: 7 Columns (Fact-Locked Tailoring Engine) */}
             <div className="lg:col-span-7 lg:pl-10 py-10 flex flex-col space-y-6">
-              {/* 3-Way Mode Switcher: Changes | Original | Tailored */}
-              <div className="flex items-center gap-6 border-b border-border-subtle pb-3">
+              {/* 4-Way Mode Switcher: Preparation | Changes | Original | Canonical Profile */}
+              <div className="flex flex-wrap items-center gap-6 border-b border-border-subtle pb-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('prep')}
+                  className={`font-sans text-small font-medium pb-2 -mb-3.5 border-b-2 transition-colors cursor-pointer ${
+                    activeTab === 'prep'
+                      ? 'border-action-primary text-action-primary font-semibold'
+                      : 'border-transparent text-content-secondary hover:text-content-primary'
+                  }`}
+                >
+                  Preparation ({prepPlan?.drills.length ?? 0})
+                </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('changes')}
@@ -1040,6 +1056,15 @@ export default function PrepPage() {
                   Canonical Profile
                 </button>
               </div>
+
+              {/* TAB 0: Preparation Intelligence */}
+              {activeTab === 'prep' && (
+                <PreparationWorkspace
+                  applicationId={id}
+                  initialPlan={prepPlan}
+                  onPlanUpdated={(updated) => setPrepPlan(updated)}
+                />
+              )}
 
               {/* TAB 1: Changes (Resume Diffs) */}
               {activeTab === 'changes' && (
