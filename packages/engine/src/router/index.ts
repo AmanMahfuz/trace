@@ -44,13 +44,24 @@ function extractHttpStatus(err: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
-function extractRetryAfterMs(err: unknown): number | null {
+export function extractRetryAfterMs(err: unknown, now = Date.now()): number | null {
   if (err && typeof err === 'object') {
     const obj = err as Record<string, unknown>;
     const headers = obj.headers as Record<string, unknown> | undefined;
     const raw = headers?.['retry-after'] ?? headers?.['Retry-After'];
-    if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
-      return Number(raw.trim()) * 1000;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return Math.max(0, Math.round(raw * 1000));
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (/^\d+(\.\d+)?$/.test(trimmed)) {
+        return Math.max(0, Math.round(Number(trimmed) * 1000));
+      }
+      const parsedDateMs = Date.parse(trimmed);
+      if (!Number.isNaN(parsedDateMs)) {
+        return Math.max(0, parsedDateMs - now);
+      }
+      return null;
     }
   }
   const msg = err instanceof Error ? err.message : String(err);
@@ -98,8 +109,23 @@ function isTransientError(err: unknown): boolean {
   );
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Request aborted'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(new Error('Request aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export class ModelRouter implements Router {
@@ -126,8 +152,9 @@ export class ModelRouter implements Router {
   private async callWithTimeoutAndRetry(
     provider: ProviderConfig,
     callReq: Omit<ProviderCallRequest, 'abortSignal'>,
-    timeoutMs: number,
-    maxRetries: number
+    deadlineMs: number,
+    maxRetries: number,
+    externalSignal?: AbortSignal
   ): Promise<ProviderCallResponse> {
     if (!provider.call) {
       throw new ConfigurationError(`Provider ${provider.id} has no execution handler configured.`);
@@ -137,46 +164,87 @@ export class ModelRouter implements Router {
     let lastError: unknown;
 
     for (let attempt = 0; attempt < totalAttempts; attempt++) {
+      if (externalSignal?.aborted) {
+        throw new Error('Request aborted');
+      }
+
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw lastError instanceof ProviderTimeoutError
+          ? lastError
+          : new ProviderTimeoutError(provider.id, 0);
+      }
+
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let onExternalAbort: (() => void) | undefined;
 
       try {
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(new ProviderTimeoutError(provider.id, timeoutMs));
-          }, timeoutMs);
-        });
-
-        return await Promise.race([
+        const racePromises: Array<Promise<ProviderCallResponse>> = [
           provider.call({ ...callReq, abortSignal: controller.signal }),
-          timeoutPromise,
-        ]);
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              reject(new ProviderTimeoutError(provider.id, remainingMs));
+            }, remainingMs);
+          }),
+        ];
+
+        if (externalSignal) {
+          racePromises.push(
+            new Promise<never>((_, reject) => {
+              onExternalAbort = () => {
+                controller.abort();
+                reject(new Error('Request aborted'));
+              };
+              externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+            })
+          );
+        }
+
+        return await Promise.race(racePromises);
       } catch (err: unknown) {
         lastError = err;
+        if (externalSignal?.aborted) {
+          throw err;
+        }
         const hasMoreAttempts = attempt < totalAttempts - 1;
         if (!hasMoreAttempts || !isTransientError(err)) {
           throw err;
         }
 
-        // Respect Retry-After only if bounded within MAX_RETRY_DELAY_MS; otherwise fail over immediately
-        const retryAfterMs = extractRetryAfterMs(err);
-        if (retryAfterMs !== null && retryAfterMs > MAX_RETRY_DELAY_MS) {
+        const remainingAfterAttempt = deadlineMs - Date.now();
+        if (remainingAfterAttempt <= 0) {
           throw err;
         }
 
+        // Respect Retry-After only if bounded within MAX_RETRY_DELAY_MS and remaining deadline
+        const retryAfterMs = extractRetryAfterMs(err);
+        if (retryAfterMs !== null) {
+          if (retryAfterMs > MAX_RETRY_DELAY_MS || retryAfterMs >= remainingAfterAttempt) {
+            throw err;
+          }
+          if (retryAfterMs > 0) {
+            await sleepWithAbort(retryAfterMs, externalSignal);
+          }
+          continue;
+        }
+
         const expDelay = this.baseRetryDelayMs * Math.pow(2, attempt);
-        const jitter = this.baseRetryDelayMs > 0 ? Math.floor(Math.random() * Math.min(50, this.baseRetryDelayMs)) : 0;
-        const delayMs = Math.min(
-          MAX_RETRY_DELAY_MS,
-          retryAfterMs !== null ? retryAfterMs : expDelay + jitter
-        );
+        const jitter =
+          this.baseRetryDelayMs > 0
+            ? Math.floor(Math.random() * Math.min(50, this.baseRetryDelayMs))
+            : 0;
+        const delayMs = Math.min(MAX_RETRY_DELAY_MS, expDelay + jitter, remainingAfterAttempt);
         if (delayMs > 0) {
-          await sleep(delayMs);
+          await sleepWithAbort(delayMs, externalSignal);
         }
       } finally {
         if (timer !== undefined) {
           clearTimeout(timer);
+        }
+        if (externalSignal && onExternalAbort) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
         }
       }
     }
@@ -265,17 +333,26 @@ export class ModelRouter implements Router {
     }
 
     const timeoutMs = req.timeoutMs ?? this.defaultTimeoutMs ?? DEFAULT_JSON_TIMEOUT_MS;
+    const deadlineMs = Date.now() + timeoutMs;
     const maxRetries = req.maxRetries ?? this.maxRetries;
+    const externalSignal = (req as { abortSignal?: AbortSignal }).abortSignal;
 
     let fallbackDepth = 0;
     let lastError: unknown = null;
 
     for (const provider of candidates) {
+      if (externalSignal?.aborted) {
+        throw new Error('Request aborted');
+      }
+      if (deadlineMs - Date.now() <= 0) {
+        break;
+      }
+
       const model = provider.tiers[req.tier];
       const attemptStart = Date.now();
 
       try {
-        // Initial model call with bounded timeout & transient retry
+        // Initial model call with bounded overall deadline & transient retry
         const response: ProviderCallResponse = await this.callWithTimeoutAndRetry(
           provider,
           {
@@ -288,8 +365,9 @@ export class ModelRouter implements Router {
             schema: req.schema,
             temperature: effectiveTemp,
           },
-          timeoutMs,
-          maxRetries
+          deadlineMs,
+          maxRetries,
+          externalSignal
         );
 
         // Parse JSON
@@ -323,8 +401,9 @@ export class ModelRouter implements Router {
                 jsonMode: true,
                 temperature: 0,
               },
-              timeoutMs,
-              0
+              deadlineMs,
+              0,
+              externalSignal
             );
 
             const rawRepaired = JSON.parse(this.cleanJsonString(repairResponse.rawText));
@@ -438,12 +517,21 @@ export class ModelRouter implements Router {
     }
 
     const timeoutMs = req.timeoutMs ?? this.defaultTimeoutMs ?? DEFAULT_TEXT_TIMEOUT_MS;
+    const deadlineMs = Date.now() + timeoutMs;
     const maxRetries = req.maxRetries ?? this.maxRetries;
+    const externalSignal = (req as { abortSignal?: AbortSignal }).abortSignal;
 
     let fallbackDepth = 0;
     let lastError: unknown = null;
 
     for (const provider of candidates) {
+      if (externalSignal?.aborted) {
+        throw new Error('Request aborted');
+      }
+      if (deadlineMs - Date.now() <= 0) {
+        break;
+      }
+
       const model = provider.tiers[req.tier];
       const attemptStart = Date.now();
 
@@ -459,8 +547,9 @@ export class ModelRouter implements Router {
             jsonMode: false,
             temperature: effectiveTemp,
           },
-          timeoutMs,
-          maxRetries
+          deadlineMs,
+          maxRetries,
+          externalSignal
         );
 
         this.circuitBreaker.recordSuccess(provider.id);

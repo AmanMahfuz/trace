@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { AIUnavailableError, generateJSON } from '@/lib/ai/provider';
 import {
   AutopsyApiResponseSchema,
   AutopsyOutputSchema,
@@ -10,10 +10,6 @@ import {
 } from '@/lib/schemas/autopsy';
 
 const UuidSchema = z.string().uuid();
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '',
-});
 
 export async function GET(
   _req: Request,
@@ -103,7 +99,18 @@ export async function POST(
     }
 
     const rawBody = await req.json().catch(() => ({}));
-    const body = AutopsyRequestSchema.parse(rawBody);
+    let body: z.infer<typeof AutopsyRequestSchema>;
+    try {
+      body = AutopsyRequestSchema.parse(rawBody);
+    } catch (err: unknown) {
+      if (err instanceof z.ZodError) {
+        return NextResponse.json(
+          { error: 'Invalid autopsy request', details: err.issues },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ error: 'Invalid autopsy request' }, { status: 400 });
+    }
 
     // Fetch application, latest arena evaluation, and existing user carry-over weak areas
     const [{ data: app, error: appErr }, { data: sessions }, { data: profile }] =
@@ -182,25 +189,15 @@ Produce a grounded autopsy with:
 5. next_arena_drill_focus (one actionable instruction for the next AI interviewer session)
 `.trim();
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      config: {
-        responseMimeType: 'application/json',
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        responseSchema: z.toJSONSchema(AutopsyOutputSchema, { target: 'openapi-3.0' }) as any,
-        temperature: 0.2,
-      },
+    const autopsy = await generateJSON({
+      tier: 'fast',
+      task: 'autopsy',
+      schema: AutopsyOutputSchema,
+      prompt,
+      temperature: 0.2,
+      sensitivity: 'personal',
+      userId: user.id,
     });
-
-    if (!response.text) {
-      return NextResponse.json(
-        { error: 'Diagnosis model returned an empty response' },
-        { status: 502 }
-      );
-    }
-
-    const autopsy = AutopsyOutputSchema.parse(JSON.parse(response.text));
     const savedAutopsy = SavedAutopsySchema.parse({
       ...autopsy,
       stage_reached: body.stageReached,
@@ -264,10 +261,13 @@ Produce a grounded autopsy with:
 
     return NextResponse.json(payload);
   } catch (err: unknown) {
+    if (err instanceof AIUnavailableError) {
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
     if (err instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Invalid autopsy request', details: err.issues },
-        { status: 400 }
+        { error: 'Diagnosis model returned an invalid response' },
+        { status: 502 }
       );
     }
     const message = err instanceof Error ? err.message : 'Failed to generate autopsy';

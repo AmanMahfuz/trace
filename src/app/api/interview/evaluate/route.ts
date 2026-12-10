@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { AIUnavailableError, generateJSON } from '@/lib/ai/provider';
 import { adaptPreparationPlan } from '@/lib/intelligence/preparation';
 import {
   TranscriptTurnSchema,
@@ -12,10 +12,6 @@ import {
   InterviewEvaluationSchema,
   PreparationPlanSchema,
 } from '@/lib/schemas/ingest';
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '',
-});
 
 const RequestSchema = z.object({
   sessionId: z.string().uuid(),
@@ -56,7 +52,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
     }
 
-    const body = RequestSchema.parse(rawBody);
+    let body: z.infer<typeof RequestSchema>;
+    try {
+      body = RequestSchema.parse(rawBody);
+    } catch (err: unknown) {
+      if (err instanceof z.ZodError) {
+        return NextResponse.json(
+          { error: 'Invalid evaluation payload', details: err.issues },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ error: 'Invalid evaluation payload' }, { status: 400 });
+    }
 
     // Verify session ownership, application linkage, and prevent duplicate evaluation
     const [{ data: session, error: sessionErr }, { data: app, error: appErr }] =
@@ -117,51 +124,22 @@ export async function POST(req: Request) {
     const gapAnalysis = (app.gap_analysis_json ?? {}) as { true_gaps?: unknown };
     const trueGaps = Array.isArray(gapAnalysis.true_gaps) ? gapAnalysis.true_gaps : [];
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: JSON.stringify({
-                locked_resume: lockedResume,
-                job_spec: app.parsed_jd_json,
-                true_gaps: trueGaps,
-                interview_transcript: persistedTranscript,
-              }),
-            },
-          ],
-        },
-      ],
-      config: {
-        systemInstruction:
-          'Evaluate the candidate strictly against their locked resume claims and identified true gaps. Flag any resume bullet the candidate failed to defend convincingly.',
-        responseMimeType: 'application/json',
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        responseSchema: z.toJSONSchema(EvaluationSchema, { target: 'openapi-3.0' }) as any,
-        temperature: 0.2,
-      },
+    const evaluation = await generateJSON({
+      tier: 'fast',
+      task: 'interview_evaluate',
+      schema: EvaluationSchema,
+      system:
+        'Evaluate the candidate strictly against their locked resume claims and identified true gaps. Flag any resume bullet the candidate failed to defend convincingly.',
+      prompt: JSON.stringify({
+        locked_resume: lockedResume,
+        job_spec: app.parsed_jd_json,
+        true_gaps: trueGaps,
+        interview_transcript: persistedTranscript,
+      }),
+      temperature: 0.2,
+      sensitivity: 'personal',
+      userId: user.id,
     });
-
-    if (!response.text) {
-      return NextResponse.json(
-        { error: 'Evaluation model returned an empty response' },
-        { status: 502 }
-      );
-    }
-
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(response.text);
-    } catch {
-      return NextResponse.json(
-        { error: 'Evaluation model returned malformed JSON' },
-        { status: 502 }
-      );
-    }
-
-    const evaluation = EvaluationSchema.parse(parsedJson);
 
     const { error: updateErr } = await supabase
       .from('interview_sessions')
@@ -209,10 +187,13 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ evaluation });
   } catch (err: unknown) {
+    if (err instanceof AIUnavailableError) {
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
     if (err instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Invalid evaluation payload', details: err.issues },
-        { status: 400 }
+        { error: 'Evaluation model returned an invalid response' },
+        { status: 502 }
       );
     }
     const message = err instanceof Error ? err.message : 'Failed to evaluate interview session';

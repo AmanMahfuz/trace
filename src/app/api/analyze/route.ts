@@ -230,8 +230,8 @@ export async function POST(req: NextRequest) {
       await supabase.from('pipeline_steps').insert(stepsToInsert);
     }
 
-    // 6. Launch asynchronous pipeline progression in background without blocking response
-    executeAnalysisPipelineAsync({
+    // 6. Execute pipeline synchronously within the request lifecycle so serverless runtimes cannot terminate mid-flight
+    await executeAnalysisPipelineAsync({
       runId: runRow?.id,
       applicationId: appRow.id,
       resumeId: targetResumeId,
@@ -246,15 +246,13 @@ export async function POST(req: NextRequest) {
       validThrough,
       isRepost,
       supabase,
-    }).catch((err) => {
-      console.error('Async analysis pipeline failed:', err);
     });
 
-    // 7. Return applicationId immediately (sub-200ms)
+    // 7. Return completed applicationId and runId
     return NextResponse.json({
       applicationId: appRow.id,
       runId: runRow?.id,
-      status: 'enqueued',
+      status: 'completed',
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : 'Processing failed';
@@ -299,6 +297,7 @@ async function executeAnalysisPipelineAsync({
   isRepost,
   supabase,
 }: AsyncPipelineParams) {
+  let activeStep: 'ingest' | 'job_read' | 'match' | 'score' | 'tailor' = 'ingest';
   try {
     if (runId) {
       await supabase
@@ -308,6 +307,7 @@ async function executeAnalysisPipelineAsync({
     }
 
     // Step 1: Ingest Resume (skip if reusing pre-parsed resume)
+    activeStep = 'ingest';
     let parsedResume: Resume;
     if (existingParsedResume && typeof existingParsedResume === 'object') {
       parsedResume = existingParsedResume;
@@ -486,12 +486,36 @@ async function executeAnalysisPipelineAsync({
         .eq('id', runId);
     }
   } catch (err) {
-    console.error('Pipeline step execution error:', err);
+    const message = err instanceof Error ? err.message : 'Pipeline step execution error';
+    console.error(`Pipeline step execution error (${activeStep}):`, err);
     if (runId) {
-      await supabase
-        .from('pipeline_runs')
-        .update({ status: 'failed', updated_at: new Date().toISOString() })
-        .eq('id', runId);
+      try {
+        await supabase
+          .from('pipeline_steps')
+          .update({
+            status: 'failed',
+            error: message,
+            completed_at: new Date().toISOString(),
+          })
+          .eq('run_id', runId)
+          .eq('step_name', activeStep);
+      } catch (stepErr) {
+        console.error(`Failed to persist failed step (${activeStep}) for run ${runId}:`, stepErr);
+      }
+
+      try {
+        await supabase
+          .from('pipeline_runs')
+          .update({
+            status: 'failed',
+            current_step: activeStep,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', runId);
+      } catch (runErr) {
+        console.error(`Failed to mark pipeline run ${runId} as failed:`, runErr);
+      }
     }
+    throw err;
   }
 }

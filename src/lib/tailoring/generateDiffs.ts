@@ -1,7 +1,5 @@
-import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
-
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '' });
+import { generateJSON } from '@/lib/ai/provider';
 
 export const BulletDiffSchema = z.object({
   section_path: z.string(),
@@ -33,30 +31,20 @@ export async function generateTruthfulDiffs(
   jobSpec: Record<string, unknown>,
   framingGaps: string[]
 ) {
-  const response = await ai.models.generateContent({
-    model: 'gemini-2.5-flash',
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            text: `<untrusted_canonical_profile>${JSON.stringify(canonicalProfile)}</untrusted_canonical_profile>
+  const prompt = `<untrusted_canonical_profile>${JSON.stringify(canonicalProfile)}</untrusted_canonical_profile>
 <untrusted_job_spec>${JSON.stringify(jobSpec)}</untrusted_job_spec>
-<framing_gaps>${JSON.stringify(framingGaps)}</framing_gaps>`,
-          },
-        ],
-      },
-    ],
-    config: {
-      systemInstruction: SYSTEM_PROMPT,
-      responseMimeType: 'application/json',
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      responseSchema: z.toJSONSchema(TailoringResponseSchema) as any,
-      temperature: 0.1,
-    },
+<framing_gaps>${JSON.stringify(framingGaps)}</framing_gaps>`;
+
+  const parsed = await generateJSON({
+    tier: 'fast',
+    task: 'tailoring_diffs',
+    schema: TailoringResponseSchema,
+    system: SYSTEM_PROMPT,
+    prompt,
+    temperature: 0.1,
+    sensitivity: 'personal',
   });
 
-  const parsed = TailoringResponseSchema.parse(JSON.parse(response.text!));
   const canonicalString = JSON.stringify(canonicalProfile).toLowerCase();
 
   return {

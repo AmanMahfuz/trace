@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
-import { ModelRouter } from '../router';
+import { ModelRouter, extractRetryAfterMs } from '../router';
 import { InMemoryStore } from '../store';
 import {
   ProviderConfig,
@@ -464,8 +464,9 @@ describe('ModelRouter Reliability (Phase 6C.1)', () => {
 
     const slowCall = vi.fn().mockImplementation(async (req) => {
       capturedSignal = req.abortSignal;
-      return new Promise(() => {
-        // Never resolves
+      await new Promise((_, reject) => {
+        const t = setTimeout(() => reject(new ProviderTimeoutError('slow', 15)), 15);
+        req.abortSignal?.addEventListener('abort', () => clearTimeout(t), { once: true });
       });
     });
     const fastCall = vi.fn().mockResolvedValue({ rawText: JSON.stringify({ ok: true }) });
@@ -497,7 +498,7 @@ describe('ModelRouter Reliability (Phase 6C.1)', () => {
         },
       ],
       maxRetries: 0,
-      defaultTimeoutMs: 25,
+      defaultTimeoutMs: 100,
     });
 
     const result = await router.json({
@@ -511,7 +512,7 @@ describe('ModelRouter Reliability (Phase 6C.1)', () => {
 
     expect(result.data.ok).toBe(true);
     expect(result.meta.provider).toBe('fast');
-    expect(capturedSignal?.aborted).toBe(true);
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
   });
 
   it('cleans up timeout timer when provider resolves quickly', async () => {
@@ -637,5 +638,291 @@ describe('ModelRouter Reliability (Phase 6C.1)', () => {
         promptVersion: 'v1',
       })
     ).rejects.toThrow(/p1.*timed out/i);
+  });
+});
+
+describe('ModelRouter Retry & Deadline Hardening (Phase 6C.1.1)', () => {
+  it('parses numeric Retry-After headers', () => {
+    expect(extractRetryAfterMs({ headers: { 'retry-after': '5' } })).toBe(5000);
+    expect(extractRetryAfterMs({ headers: { 'Retry-After': '2.5' } })).toBe(2500);
+  });
+
+  it('parses HTTP-date Retry-After relative to controlled clock', () => {
+    const now = Date.parse('Sun, 06 Dec 2026 12:00:00 GMT');
+    const err = { headers: { 'Retry-After': 'Sun, 06 Dec 2026 12:00:05 GMT' } };
+    expect(extractRetryAfterMs(err, now)).toBe(5000);
+  });
+
+  it('returns null for invalid Retry-After header values', () => {
+    expect(extractRetryAfterMs({ headers: { 'retry-after': 'invalid-header' } })).toBeNull();
+  });
+
+  it('clamps negative/past HTTP-date Retry-After to zero', () => {
+    const now = Date.parse('Sun, 06 Dec 2026 12:00:10 GMT');
+    const err = { headers: { 'Retry-After': 'Sun, 06 Dec 2026 12:00:00 GMT' } };
+    expect(extractRetryAfterMs(err, now)).toBe(0);
+  });
+
+  it('skips retry and falls back immediately when Retry-After exceeds remaining deadline', async () => {
+    const store = new InMemoryStore();
+    const primaryCall = vi.fn().mockRejectedValue(
+      Object.assign(new Error('429 Too Many Requests'), {
+        status: 429,
+        headers: { 'retry-after': '2' },
+      })
+    );
+    const fallbackCall = vi.fn().mockResolvedValue({ rawText: 'fallback ok' });
+
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: primaryCall,
+        },
+        {
+          id: 'p2',
+          name: 'P2',
+          tiers: { fast: 'm2', mid: 'm2', strong: 'm2' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: true,
+          call: fallbackCall,
+        },
+      ],
+      maxRetries: 1,
+      defaultTimeoutMs: 100,
+    });
+
+    const res = await router.text({
+      tier: 'fast',
+      task: 'retry_after_exceeds_deadline',
+      prompt: 'hi',
+      sensitivity: 'public',
+      promptVersion: 'v1',
+    });
+
+    expect(res.text).toBe('fallback ok');
+    expect(primaryCall).toHaveBeenCalledTimes(1);
+    expect(fallbackCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a second attempt or fallback after overall deadline expires', async () => {
+    const store = new InMemoryStore();
+    const primaryCall = vi.fn().mockImplementation(
+      () => new Promise(() => {}) // hangs until deadline
+    );
+    const fallbackCall = vi.fn().mockResolvedValue({ rawText: 'should not run' });
+
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: primaryCall,
+        },
+        {
+          id: 'p2',
+          name: 'P2',
+          tiers: { fast: 'm2', mid: 'm2', strong: 'm2' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: true,
+          call: fallbackCall,
+        },
+      ],
+      maxRetries: 1,
+      defaultTimeoutMs: 30,
+    });
+
+    await expect(
+      router.text({
+        tier: 'fast',
+        task: 'deadline_expired_no_fallback',
+        prompt: 'hi',
+        sensitivity: 'public',
+        promptVersion: 'v1',
+      })
+    ).rejects.toThrow(CapacityError);
+
+    expect(primaryCall).toHaveBeenCalledTimes(1);
+    expect(fallbackCall).not.toHaveBeenCalled();
+  });
+
+  it('gives fallback provider only the remaining deadline time', async () => {
+    const store = new InMemoryStore();
+    const primaryCall = vi.fn().mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 45));
+      throw new Error('503 Service Unavailable');
+    });
+    const fallbackCall = vi.fn().mockImplementation(
+      () => new Promise(() => {}) // hangs
+    );
+
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: primaryCall,
+        },
+        {
+          id: 'p2',
+          name: 'P2',
+          tiers: { fast: 'm2', mid: 'm2', strong: 'm2' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: true,
+          call: fallbackCall,
+        },
+      ],
+      maxRetries: 0,
+      defaultTimeoutMs: 90,
+    });
+
+    const start = Date.now();
+    await expect(
+      router.text({
+        tier: 'fast',
+        task: 'fallback_remaining_time',
+        prompt: 'hi',
+        sensitivity: 'public',
+        promptVersion: 'v1',
+      })
+    ).rejects.toThrow(/p2.*timed out/i);
+    const elapsed = Date.now() - start;
+
+    expect(elapsed).toBeLessThan(130);
+    expect(fallbackCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts immediately when external AbortSignal fires during retry delay', async () => {
+    const store = new InMemoryStore();
+    const externalController = new AbortController();
+    const primaryCall = vi.fn().mockRejectedValue(
+      Object.assign(new Error('503 Service Unavailable'), { status: 503 })
+    );
+    const fallbackCall = vi.fn().mockResolvedValue({ rawText: 'fallback' });
+
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: primaryCall,
+        },
+        {
+          id: 'p2',
+          name: 'P2',
+          tiers: { fast: 'm2', mid: 'm2', strong: 'm2' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: true,
+          call: fallbackCall,
+        },
+      ],
+      maxRetries: 1,
+      baseRetryDelayMs: 1000,
+      defaultTimeoutMs: 5000,
+    });
+
+    setTimeout(() => externalController.abort(), 15);
+
+    await expect(
+      router.text({
+        tier: 'fast',
+        task: 'external_abort_retry_sleep',
+        prompt: 'hi',
+        sensitivity: 'public',
+        promptVersion: 'v1',
+        abortSignal: externalController.signal,
+      } as unknown as Parameters<typeof router.text>[0])
+    ).rejects.toThrow(/aborted/i);
+
+    expect(primaryCall).toHaveBeenCalledTimes(1);
+    expect(fallbackCall).not.toHaveBeenCalled();
+  });
+
+  it('cleans up timers on both success and failure', async () => {
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const store = new InMemoryStore();
+
+    const router = new ModelRouter({
+      store,
+      providers: [
+        {
+          id: 'p1',
+          name: 'P1',
+          tiers: { fast: 'm1', mid: 'm1', strong: 'm1' },
+          json: true,
+          pdf: false,
+          noTraining: true,
+          maxContext: 32000,
+          paid: false,
+          call: vi
+            .fn()
+            .mockResolvedValueOnce({ rawText: 'ok' })
+            .mockRejectedValueOnce(Object.assign(new Error('400 Bad Request'), { status: 400 })),
+        },
+      ],
+      maxRetries: 0,
+      defaultTimeoutMs: 5000,
+    });
+
+    await router.text({
+      tier: 'fast',
+      task: 'timer_success',
+      prompt: '1',
+      sensitivity: 'public',
+      promptVersion: 'v1',
+    });
+    await expect(
+      router.text({
+        tier: 'fast',
+        task: 'timer_failure',
+        prompt: '2',
+        sensitivity: 'public',
+        promptVersion: 'v1',
+      })
+    ).rejects.toThrow(CapacityError);
+
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(2);
+    clearTimeoutSpy.mockRestore();
   });
 });

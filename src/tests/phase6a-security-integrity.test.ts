@@ -47,6 +47,17 @@ vi.mock('@google/genai', () => ({
   },
 }));
 
+vi.mock('@/lib/ai/provider', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ai/provider')>();
+  return {
+    ...actual,
+    generateJSON: vi.fn(async (params: { schema: { parse: (v: unknown) => unknown } }) => {
+      const res = await mockGenerateContent(params);
+      return params.schema.parse(JSON.parse(res.text));
+    }),
+  };
+});
+
 import { POST as startPost } from '@/app/api/interview/start/route';
 import { POST as evaluatePost } from '@/app/api/interview/evaluate/route';
 import { GET as autopsyGet, POST as autopsyPost } from '@/app/api/applications/[id]/autopsy/route';
@@ -232,7 +243,11 @@ describe('Phase 6A: Security, Evaluation Integrity & Contract Repair', () => {
     );
 
     expect(res.status).toBe(200);
-    const geminiInput = mockGenerateContent.mock.calls[0][0].contents[0].parts[0].text;
+    const callArg = mockGenerateContent.mock.calls[0][0] as {
+      prompt?: string;
+      contents?: Array<{ parts: Array<{ text: string }> }>;
+    };
+    const geminiInput = callArg.prompt ?? callArg.contents?.[0]?.parts?.[0]?.text ?? '';
     expect(geminiInput).not.toContain('FABRICATED CLIENT ANSWER');
     expect(geminiInput).toContain('singleflight request coalescing');
 

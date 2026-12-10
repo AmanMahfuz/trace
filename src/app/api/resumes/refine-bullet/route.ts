@@ -1,11 +1,7 @@
 import { NextResponse } from 'next/server';
-import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '',
-});
+import { AIUnavailableError, generateJSON } from '@/lib/ai/provider';
 
 const RequestSchema = z.object({
   text: z.string().min(5).max(1200),
@@ -39,7 +35,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = RequestSchema.parse(await req.json());
+    let body: z.infer<typeof RequestSchema>;
+    try {
+      body = RequestSchema.parse(await req.json());
+    } catch {
+      return NextResponse.json({ error: 'Invalid bullet refine payload' }, { status: 400 });
+    }
 
     const modeGuidance =
       body.mode === 'tighten'
@@ -66,22 +67,26 @@ ${body.text}
 </untrusted_bullet>
 `.trim();
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      config: {
-        responseMimeType: 'application/json',
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        responseSchema: z.toJSONSchema(ResponseSchema, { target: 'openapi-3.0' }) as any,
-        temperature: 0.25,
-      },
+    const parsed = await generateJSON({
+      tier: 'fast',
+      task: 'refine_bullet',
+      schema: ResponseSchema,
+      prompt,
+      temperature: 0.25,
+      sensitivity: 'personal',
+      userId: user.id,
     });
 
-    const parsed = ResponseSchema.parse(JSON.parse(response.text!));
     return NextResponse.json(parsed);
   } catch (err: unknown) {
+    if (err instanceof AIUnavailableError) {
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Invalid bullet refine payload' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Refinement model returned an invalid response' },
+        { status: 502 }
+      );
     }
     const message = err instanceof Error ? err.message : 'Refinement failed';
     return NextResponse.json({ error: message }, { status: 500 });

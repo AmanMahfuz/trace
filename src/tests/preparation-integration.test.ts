@@ -100,7 +100,14 @@ vi.mock('@/lib/supabase/server', () => ({
 }));
 
 vi.mock('@/lib/ai/provider', () => ({
-  generateJSON: (...args: unknown[]) => mockGenerateJSON(...args),
+  generateJSON: (params: { task?: string; schema: { parse: (v: unknown) => unknown } }) => {
+    if (params?.task === 'interview_evaluate') {
+      return mockGeminiGenerateContent(params).then((res: { text: string }) =>
+        params.schema.parse(JSON.parse(res.text))
+      );
+    }
+    return mockGenerateJSON(params);
+  },
   AIUnavailableError: class AIUnavailableError extends Error {},
 }));
 

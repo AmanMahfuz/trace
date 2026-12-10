@@ -68,13 +68,17 @@ export async function executeJobAgentPipeline(params: {
 
   const runId = runErr || !run ? null : run.id;
 
+  let activeStep: PipelineStepKey = 'parse_jd';
+
   try {
     if (runId) {
+      activeStep = 'parse_jd';
       await recordStep(supabase, runId, 'parse_jd', 'completed', {
         company: params.parsedJd.company_name,
         role: params.parsedJd.role_title,
       });
 
+      activeStep = 'match_and_eligibility';
       await recordStep(supabase, runId, 'match_and_eligibility', 'completed', {
         canonical_profile_id: params.canonicalProfile.id,
         baseline_ats_score: params.baselineAtsScore,
@@ -83,6 +87,7 @@ export async function executeJobAgentPipeline(params: {
     }
 
     // 2. Conditional truthful bullet diffing
+    activeStep = 'generate_diffs';
     let autoTailored = false;
     if (params.baselineAtsScore < 80 && params.framingGaps.length > 0) {
       const tailoring = await generateTruthfulDiffs(
@@ -131,6 +136,7 @@ export async function executeJobAgentPipeline(params: {
     }
 
     // 3. Best-effort preparation plan generation (never blocks ingestion on AI failure)
+    activeStep = 'seed_prep_context';
     let prepSeeded = false;
     try {
       const { data: existingApp } = await supabase
@@ -203,7 +209,7 @@ export async function executeJobAgentPipeline(params: {
     }
 
     if (runId) {
-      await supabase
+      const { error: completeErr } = await supabase
         .from('pipeline_runs')
         .update({
           status: 'completed',
@@ -212,6 +218,10 @@ export async function executeJobAgentPipeline(params: {
         })
         .eq('id', runId)
         .eq('user_id', params.userId);
+
+      if (completeErr) {
+        throw new Error(`Failed to mark pipeline run completed: ${completeErr.message}`);
+      }
     }
 
     return {
@@ -223,12 +233,38 @@ export async function executeJobAgentPipeline(params: {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Pipeline execution error';
     if (runId) {
-      await recordStep(supabase, runId, 'generate_diffs', 'failed', {}, message);
-      await supabase
-        .from('pipeline_runs')
-        .update({ status: 'failed', updated_at: new Date().toISOString() })
-        .eq('id', runId)
-        .eq('user_id', params.userId);
+      try {
+        await recordStep(supabase, runId, activeStep, 'failed', {}, message);
+      } catch (stepPersistErr: unknown) {
+        console.error(
+          `Failed to persist failed pipeline step (${activeStep}) for run ${runId}:`,
+          stepPersistErr
+        );
+      }
+
+      try {
+        const { error: failUpdateErr } = await supabase
+          .from('pipeline_runs')
+          .update({
+            status: 'failed',
+            current_step: activeStep,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', runId)
+          .eq('user_id', params.userId);
+
+        if (failUpdateErr) {
+          console.error(
+            `Failed to mark pipeline run ${runId} as failed:`,
+            failUpdateErr.message
+          );
+        }
+      } catch (runPersistErr: unknown) {
+        console.error(
+          `Exception marking pipeline run ${runId} as failed:`,
+          runPersistErr
+        );
+      }
     }
     throw err;
   }
