@@ -1,0 +1,242 @@
+'use client';
+
+import Link from 'next/link';
+import { useMemo, useState } from 'react';
+import { NewJobForm, type SavedResumeOption } from '@/components/NewJobForm';
+import { DeleteEntityButton } from '@/components/DeleteEntityButton';
+import { Select, TextInput } from '@/components/ui/FormControls';
+
+export interface JobRowItem {
+  id: string;
+  roleTitle: string;
+  companyName: string;
+  status: string;
+  baseScore: number;
+  tailoredScore: number;
+  createdAt: string;
+}
+
+const STATUS_TABS = ['All', 'Saved', 'Applied', 'Interview', 'Offer', 'Rejected'] as const;
+
+function normalizeStatus(raw: string): (typeof STATUS_TABS)[number] {
+  const s = raw.toLowerCase();
+  if (s.includes('interview')) return 'Interview';
+  if (s.includes('applied')) return 'Applied';
+  if (s.includes('offer')) return 'Offer';
+  if (s.includes('reject')) return 'Rejected';
+  return 'Saved';
+}
+
+function formatShortDate(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit',
+      month: 'short',
+    }).format(new Date(iso));
+  } catch {
+    return 'Recent';
+  }
+}
+
+export function JobsListClient({
+  jobs,
+  savedResumes = [],
+}: {
+  jobs: JobRowItem[];
+  savedResumes?: SavedResumeOption[];
+}) {
+  const [activeTab, setActiveTab] = useState<(typeof STATUS_TABS)[number]>('All');
+  const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'recent' | 'coverage'>('recent');
+  const [addModalOpen, setAddModalOpen] = useState(false);
+
+  const counts = useMemo(() => {
+    const map: Record<(typeof STATUS_TABS)[number], number> = {
+      All: jobs.length,
+      Saved: 0,
+      Applied: 0,
+      Interview: 0,
+      Offer: 0,
+      Rejected: 0,
+    };
+    for (const job of jobs) {
+      map[normalizeStatus(job.status)] += 1;
+    }
+    return map;
+  }, [jobs]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = jobs.filter((job) => {
+      if (activeTab !== 'All' && normalizeStatus(job.status) !== activeTab) {
+        return false;
+      }
+      if (
+        q &&
+        !job.roleTitle.toLowerCase().includes(q) &&
+        !job.companyName.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    if (sortBy === 'coverage') {
+      return [...list].sort((a, b) => b.tailoredScore - a.tailoredScore);
+    }
+    return list;
+  }, [jobs, activeTab, search, sortBy]);
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Filter Tabs & Search Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div role="tablist" aria-label="Job status filter" className="flex flex-wrap items-center gap-1.5">
+          {STATUS_TABS.map((tab) => {
+            const active = activeTab === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab)}
+                className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors ${
+                  active
+                    ? 'bg-[#E8F3F0] text-[#003733] border border-[#005C55]'
+                    : 'bg-white border border-[#BDC9C6] text-[#3E4947] hover:text-[#181C1C]'
+                }`}
+              >
+                {tab} ({counts[tab]})
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-[12px]">
+          <TextInput
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search role or company"
+            containerClassName="w-full sm:w-[240px]"
+            leftIcon={
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                search
+              </span>
+            }
+          />
+          <Select
+            aria-label="Sort jobs"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'recent' | 'coverage')}
+            containerClassName="w-full sm:w-[200px]"
+          >
+            <option value="recent">Sort: Recent</option>
+            <option value="coverage">Sort: Highest coverage</option>
+          </Select>
+        </div>
+      </div>
+
+      {/* Jobs Table */}
+      <section className="rounded-xl bg-white border border-[#BDC9C6] overflow-hidden">
+        {filtered.length === 0 ? (
+          <div className="p-8 text-center flex flex-col items-center gap-2">
+            <p className="text-[14px] font-medium text-[#181C1C]">No jobs match your filter</p>
+            <p className="text-[13px] text-[#3E4947]">
+              Add a job description to see keyword coverage and tailored suggestions.
+            </p>
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(true)}
+              className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#005C55] text-white text-[13px] font-medium hover:bg-[#0F766E]"
+            >
+              Add a job
+            </button>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#EBEFED] bg-[#F1F4F3] text-[11px] font-medium uppercase tracking-wider text-[#3E4947]">
+                  <th className="py-3 px-4">Role &amp; Company</th>
+                  <th className="py-3 px-4">Keyword coverage</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Added</th>
+                  <th className="py-3 px-4 text-right">Next action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EBEFED] text-[13px]">
+                {filtered.map((job) => {
+                  const statusLabel = normalizeStatus(job.status);
+                  const isInterview = statusLabel === 'Interview';
+                  const isStrong = job.tailoredScore >= 70;
+                  return (
+                    <tr key={job.id} className="hover:bg-[#F7FAF8] transition-colors">
+                      <td className="py-3.5 px-4">
+                        <p className="font-medium text-[#181C1C]">{job.roleTitle}</p>
+                        <p className="text-[12px] text-[#3E4947]">{job.companyName}</p>
+                      </td>
+                      <td
+                        className={`py-3.5 px-4 font-mono text-[12px] tabular-nums ${
+                          isStrong ? 'text-[#0F766E]' : 'text-[#78350F]'
+                        }`}
+                      >
+                        {job.tailoredScore > job.baseScore
+                          ? `${job.baseScore}% → ${job.tailoredScore}%`
+                          : `${job.tailoredScore}%`}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
+                            isInterview
+                              ? 'bg-[#CCFBF1] text-[#115E59]'
+                              : statusLabel === 'Applied'
+                                ? 'bg-[#E8F3F0] text-[#003733]'
+                                : 'bg-[#EBEFED] text-[#3E4947]'
+                          }`}
+                        >
+                          {statusLabel}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-[#3E4947] tabular-nums">
+                        {formatShortDate(job.createdAt)}
+                      </td>
+                      <td className="py-3.5 px-4 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <Link
+                            href={`/prep/${job.id}`}
+                            className="inline-flex items-center px-3 py-1 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[12px] font-medium transition-colors"
+                          >
+                            Review match
+                          </Link>
+                          <Link
+                            href={`/arena/${job.id}/setup`}
+                            className="inline-flex items-center px-3 py-1 rounded-lg border border-[#BDC9C6] bg-white text-[#181C1C] hover:bg-[#F1F4F3] text-[12px] font-medium transition-colors"
+                          >
+                            Practise
+                          </Link>
+                          <DeleteEntityButton
+                            endpoint={`/api/applications/${job.id}`}
+                            ariaLabel={`Delete ${job.roleTitle} at ${job.companyName}`}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {addModalOpen && (
+        <NewJobForm
+          savedResumes={savedResumes}
+          onClose={() => setAddModalOpen(false)}
+        />
+      )}
+    </div>
+  );
+}

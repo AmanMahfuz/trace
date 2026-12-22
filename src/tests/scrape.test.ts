@@ -20,8 +20,17 @@ describe('SSRF Protection Guard', () => {
     expect(isPrivateIP('172.16.0.1')).toBe(true);
     expect(isPrivateIP('172.31.255.255')).toBe(true);
     expect(isPrivateIP('::1')).toBe(true);
+    expect(isPrivateIP('::')).toBe(true);
+    expect(isPrivateIP('0.0.0.1')).toBe(true);
+    expect(isPrivateIP('100.64.0.1')).toBe(true);
+    expect(isPrivateIP('100.127.255.254')).toBe(true);
+    expect(isPrivateIP('::ffff:127.0.0.1')).toBe(true);
+    expect(isPrivateIP('::ffff:169.254.169.254')).toBe(true);
+    expect(isPrivateIP('::ffff:7f00:1')).toBe(true);
+    expect(isPrivateIP('[::1]')).toBe(true);
     expect(isPrivateIP('fc00::1')).toBe(true);
     expect(isPrivateIP('fd12:3456:789a::1')).toBe(true);
+    expect(isPrivateIP('fe80::1')).toBe(true);
   });
 
   it('permits valid public IPs', () => {

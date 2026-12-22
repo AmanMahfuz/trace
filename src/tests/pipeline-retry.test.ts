@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { POST } from '@/app/api/pipeline/retry/route';
-import * as generateDiffsModule from '@/lib/tailoring/generateDiffs';
+import * as schemasModule from '@/lib/schemas';
 
 const APP_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = 'user-retry-1';
@@ -21,9 +21,13 @@ vi.mock('@/lib/supabase/server', () => ({
   })),
 }));
 
-vi.mock('@/lib/tailoring/generateDiffs', () => ({
-  generateTruthfulDiffs: vi.fn(),
-}));
+vi.mock('@/lib/schemas', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/schemas')>();
+  return {
+    ...actual,
+    planApplicationTailoring: vi.fn(),
+  };
+});
 
 function setupSupabase(options?: {
   appFound?: boolean;
@@ -146,26 +150,38 @@ function setupSupabase(options?: {
 }
 
 describe('POST /api/pipeline/retry (Phase 6C.3.2)', () => {
-  const mockGenerateDiffs = vi.mocked(generateDiffsModule.generateTruthfulDiffs);
+  const mockGenerateDiffs = vi.mocked(schemasModule.planApplicationTailoring);
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } } });
     setupSupabase();
-    mockGenerateDiffs.mockResolvedValue({
-      diffs: [
+    mockGenerateDiffs.mockReturnValue({
+      requirements: [],
+      score: 82,
+      fit: {
+        band: 'strong',
+        score: 82,
+        mustCoverage: 82,
+        headline: 'Strong fit',
+        strengths: [],
+        missingMustHaves: [],
+        advice: [],
+      },
+      suggestions: [],
+      emphasis: {},
+      summaryFacts: [],
+      trimCandidates: [],
+      dbDiffs: [
         {
           section_path: 'experience[0].bullets[0]',
           original_text: 'Used TS',
           proposed_text: 'Built TypeScript services',
-          canonical_evidence: 'Used TS',
-          target_framing_gap: 'Highlight TypeScript',
-          reasoning: 'Clearer impact',
+          reasoning: '[safe] Clearer impact',
           hallucination_flag: false,
+          approval_status: 'pending',
         },
       ],
-      unaddressable_true_gaps: [],
-      projected_ats_score: 82,
     });
   });
 
@@ -256,7 +272,9 @@ describe('POST /api/pipeline/retry (Phase 6C.3.2)', () => {
   });
 
   it('records failed step and failed run status when retry AI fails', async () => {
-    mockGenerateDiffs.mockRejectedValueOnce(new Error('AI timeout'));
+    mockGenerateDiffs.mockImplementationOnce(() => {
+      throw new Error('AI timeout');
+    });
 
     const res = await POST(
       new Request('http://localhost/api/pipeline/retry', {

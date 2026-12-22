@@ -1,4 +1,4 @@
-import { OddsResult, Resume } from './schemas';
+import { OddsResult, Resume } from '@trace/shared';
 
 export interface JobRequirementItem {
   requirement: string;

@@ -10,11 +10,12 @@ vi.mock('@/lib/ai/provider', async (importOriginal) => {
   return {
     ...actual,
     generateJSON: vi.fn(),
+    callAI: vi.fn(),
   };
 });
 
 describe('generateTruthfulDiffs (Phase 6C.2.1)', () => {
-  const mockGenerateJSON = vi.mocked(providerModule.generateJSON);
+  const mockGenerateJSON = vi.mocked(providerModule.callAI);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -66,8 +67,8 @@ describe('generateTruthfulDiffs (Phase 6C.2.1)', () => {
         `<framing_gaps>${JSON.stringify(framingGaps)}</framing_gaps>`
     );
 
+    expect(result.diffs).toHaveLength(1);
     expect(result.diffs[0].hallucination_flag).toBe(false);
-    expect(result.diffs[1].hallucination_flag).toBe(true);
     expect(result.unaddressable_true_gaps).toEqual(['Redis']);
     expect(result.projected_ats_score).toBe(78);
   });
@@ -80,5 +81,46 @@ describe('generateTruthfulDiffs (Phase 6C.2.1)', () => {
     await expect(
       generateTruthfulDiffs({ skills: ['TypeScript'] }, { required_skills: ['Go'] }, ['Go'])
     ).rejects.toThrow(providerModule.AIUnavailableError);
+  });
+
+  it('rejects diffs that invent a number, inflate ownership, or make no real change', async () => {
+    const canonicalProfile = {
+      experience: [{ bullets: ['Helped build PostgreSQL query optimizer'] }],
+    };
+    const jobSpec = { required_skills: ['PostgreSQL'] };
+
+    mockGenerateJSON.mockResolvedValueOnce({
+      diffs: [
+        {
+          section_path: 'experience[0].bullets[0]',
+          original_text: 'Helped build PostgreSQL query optimizer',
+          proposed_text: 'Helped build PostgreSQL query optimizer cutting latency by 45%',
+          canonical_evidence: 'Helped build PostgreSQL query optimizer',
+          target_framing_gap: 'PostgreSQL',
+          reasoning: 'Invented metric',
+        },
+        {
+          section_path: 'experience[0].bullets[0]',
+          original_text: 'Helped build PostgreSQL query optimizer',
+          proposed_text: 'Led PostgreSQL query optimizer architecture',
+          canonical_evidence: 'Helped build PostgreSQL query optimizer',
+          target_framing_gap: 'PostgreSQL',
+          reasoning: 'Ownership inflation',
+        },
+        {
+          section_path: 'experience[0].bullets[0]',
+          original_text: 'Helped build PostgreSQL query optimizer',
+          proposed_text: '**Helped** build PostgreSQL query optimizer',
+          canonical_evidence: 'Helped build PostgreSQL query optimizer',
+          target_framing_gap: 'PostgreSQL',
+          reasoning: 'Bold-only no-op',
+        },
+      ],
+      unaddressable_true_gaps: [],
+      projected_ats_score: 75,
+    });
+
+    const result = await generateTruthfulDiffs(canonicalProfile, jobSpec, ['PostgreSQL']);
+    expect(result.diffs).toHaveLength(0);
   });
 });

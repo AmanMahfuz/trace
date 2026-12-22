@@ -20221,7 +20221,14 @@ var ModelRouter = class {
   async json(req) {
     const start = Date.now();
     const effectiveTemp = req.temperature ?? 0;
-    const cacheKey = req.cacheKey || await this.cache.generateKey(req.task, req.promptVersion, req.prompt);
+    const cacheKey = req.cacheKey || await this.cache.generateKey(req.task, req.promptVersion, {
+      mode: "json",
+      system: req.system ?? "",
+      prompt: req.prompt,
+      tier: req.tier,
+      temperature: effectiveTemp,
+      userId: req.sensitivity === "personal" ? req.userId ?? "anon" : "public"
+    });
     const cachedData = await this.cache.get(cacheKey, req.promptVersion);
     if (cachedData !== null) {
       const parsed = req.schema.safeParse(cachedData);
@@ -20385,7 +20392,14 @@ Provide the corrected JSON object only:`,
   async text(req) {
     const start = Date.now();
     const effectiveTemp = req.temperature ?? 0;
-    const cacheKey = req.cacheKey || await this.cache.generateKey(req.task, req.promptVersion, req.prompt);
+    const cacheKey = req.cacheKey || await this.cache.generateKey(req.task, req.promptVersion, {
+      mode: "json",
+      system: req.system ?? "",
+      prompt: req.prompt,
+      tier: req.tier,
+      temperature: effectiveTemp,
+      userId: req.sensitivity === "personal" ? req.userId ?? "anon" : "public"
+    });
     const cachedText = await this.cache.get(cacheKey, req.promptVersion);
     if (cachedText !== null && typeof cachedText === "string") {
       return {

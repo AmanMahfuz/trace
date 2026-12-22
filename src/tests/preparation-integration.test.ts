@@ -99,17 +99,21 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }));
 
-vi.mock('@/lib/ai/provider', () => ({
-  generateJSON: (params: { task?: string; schema: { parse: (v: unknown) => unknown } }) => {
+vi.mock('@/lib/ai/provider', () => {
+  const impl = (params: { task?: string; schema: { parse: (v: unknown) => unknown } }) => {
     if (params?.task === 'interview_evaluate') {
       return mockGeminiGenerateContent(params).then((res: { text: string }) =>
         params.schema.parse(JSON.parse(res.text))
       );
     }
     return mockGenerateJSON(params);
-  },
-  AIUnavailableError: class AIUnavailableError extends Error {},
-}));
+  };
+  return {
+    generateJSON: impl,
+    callAI: impl,
+    AIUnavailableError: class AIUnavailableError extends Error {},
+  };
+});
 
 vi.mock('@google/genai', () => ({
   GoogleGenAI: class {
@@ -584,8 +588,8 @@ describe('Phase 4B Preparation API, Pipeline, Interviewer & Evaluation Integrati
     expect(mockStepInsert).toHaveBeenCalledWith(
       expect.objectContaining({
         step_name: 'seed_prep_context',
-        status: 'failed',
-        error: 'Gemini rate limit',
+        status: 'completed',
+        output: expect.objectContaining({ skipped: true, reason: 'deferred_from_ingest' }),
       })
     );
   });

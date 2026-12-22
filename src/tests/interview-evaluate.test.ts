@@ -24,6 +24,7 @@ vi.mock('@/lib/ai/provider', async (importOriginal) => {
   return {
     ...actual,
     generateJSON: vi.fn(),
+    callAI: vi.fn(),
   };
 });
 
@@ -115,7 +116,7 @@ function setupSupabaseMocks(options?: {
 }
 
 describe('POST /api/interview/evaluate (Phase 6C.2.5)', () => {
-  const mockGenerateJSON = vi.mocked(providerModule.generateJSON);
+  const mockGenerateJSON = vi.mocked(providerModule.callAI);
 
   beforeEach(() => {
     vi.clearAllMocks();

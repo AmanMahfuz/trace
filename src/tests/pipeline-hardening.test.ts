@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { executeJobAgentPipeline } from '@/lib/pipeline/runJobIngestionPipeline';
-import * as generateDiffsModule from '@/lib/tailoring/generateDiffs';
+import * as schemasModule from '@/lib/schemas';
 import * as preparationModule from '@/lib/intelligence/preparation';
 
 const mockFrom = vi.fn();
@@ -13,9 +13,13 @@ vi.mock('@/lib/supabase/server', () => ({
   })),
 }));
 
-vi.mock('@/lib/tailoring/generateDiffs', () => ({
-  generateTruthfulDiffs: vi.fn(),
-}));
+vi.mock('@/lib/schemas', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/schemas')>();
+  return {
+    ...actual,
+    planApplicationTailoring: vi.fn(),
+  };
+});
 
 vi.mock('@/lib/intelligence/preparation', () => ({
   generatePreparationPlan: vi.fn(),
@@ -106,16 +110,29 @@ function setupSupabase(options?: {
 }
 
 describe('executeJobAgentPipeline (Phase 6C.3.1)', () => {
-  const mockGenerateDiffs = vi.mocked(generateDiffsModule.generateTruthfulDiffs);
+  const mockGenerateDiffs = vi.mocked(schemasModule.planApplicationTailoring);
   const mockGeneratePrep = vi.mocked(preparationModule.generatePreparationPlan);
 
   beforeEach(() => {
     vi.clearAllMocks();
     setupSupabase();
-    mockGenerateDiffs.mockResolvedValue({
-      diffs: [],
-      unaddressable_true_gaps: [],
-      projected_ats_score: 75,
+    mockGenerateDiffs.mockReturnValue({
+      requirements: [],
+      score: 75,
+      fit: {
+        band: 'moderate',
+        score: 75,
+        mustCoverage: 75,
+        headline: 'Moderate fit',
+        strengths: [],
+        missingMustHaves: [],
+        advice: [],
+      },
+      suggestions: [],
+      emphasis: {},
+      summaryFacts: [],
+      trimCandidates: [],
+      dbDiffs: [],
     });
     mockGeneratePrep.mockResolvedValue({
       drills: [],
@@ -159,7 +176,9 @@ describe('executeJobAgentPipeline (Phase 6C.3.1)', () => {
   });
 
   it('attributes generate_diffs failure to generate_diffs', async () => {
-    mockGenerateDiffs.mockRejectedValueOnce(new Error('Diffs AI timeout'));
+    mockGenerateDiffs.mockImplementationOnce(() => {
+      throw new Error('Diffs AI timeout');
+    });
 
     await expect(executeJobAgentPipeline(BASE_PARAMS)).rejects.toThrow('Diffs AI timeout');
     expect(mockStepInsert).toHaveBeenCalledWith(
@@ -179,15 +198,17 @@ describe('executeJobAgentPipeline (Phase 6C.3.1)', () => {
     expect(mockStepInsert).toHaveBeenCalledWith(
       expect.objectContaining({
         step_name: 'seed_prep_context',
-        status: 'failed',
-        error: 'Prep AI error',
+        status: 'completed',
+        output: expect.objectContaining({ skipped: true, reason: 'deferred_from_ingest' }),
       })
     );
   });
 
   it('preserves original error when failure-status or failure-step persistence fails', async () => {
     setupSupabase({ failCatchStepInsert: true, failCatchRunUpdate: true });
-    mockGenerateDiffs.mockRejectedValueOnce(new Error('Primary diffs failure'));
+    mockGenerateDiffs.mockImplementationOnce(() => {
+      throw new Error('Primary diffs failure');
+    });
 
     await expect(executeJobAgentPipeline(BASE_PARAMS)).rejects.toThrow('Primary diffs failure');
   });

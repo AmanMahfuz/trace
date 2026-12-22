@@ -7,7 +7,7 @@ import {
   router,
   createEngineProviders,
   refreshRouterProviders,
-} from '../lib/ai/provider';
+} from '@/lib/ai/provider';
 import { z } from 'zod';
 
 // Mock Vercel AI SDK methods

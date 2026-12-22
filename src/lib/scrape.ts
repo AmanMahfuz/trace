@@ -6,31 +6,60 @@ import * as cheerio from 'cheerio';
  * link-local addresses, or reserved blocks.
  */
 export function isPrivateIP(ip: string): boolean {
-  if (ip === 'localhost' || ip === '::1' || ip === '0.0.0.0') return true;
+  const cleaned = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!cleaned) return true;
+  if (cleaned === 'localhost' || cleaned === '::1' || cleaned === '::' || cleaned === '0.0.0.0') {
+    return true;
+  }
+
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
+  if (cleaned.startsWith('::ffff:')) {
+    const mapped = cleaned.slice(7);
+    if (mapped.includes('.')) {
+      return isPrivateIP(mapped);
+    }
+    const hexParts = mapped.split(':');
+    if (hexParts.length === 2) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      if (!isNaN(hi) && !isNaN(lo)) {
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isPrivateIP(ipv4);
+      }
+    }
+    return true;
+  }
 
   // IPv4 Checks
+  // 0.0.0.0/8 ("this network")
+  if (cleaned.startsWith('0.')) return true;
   // 127.0.0.0/8 (Loopback)
-  if (ip.startsWith('127.')) return true;
+  if (cleaned.startsWith('127.')) return true;
   // 10.0.0.0/8 (Private)
-  if (ip.startsWith('10.')) return true;
+  if (cleaned.startsWith('10.')) return true;
   // 169.254.0.0/16 (Link-local / Cloud metadata)
-  if (ip.startsWith('169.254.')) return true;
+  if (cleaned.startsWith('169.254.')) return true;
   // 192.168.0.0/16 (Private)
-  if (ip.startsWith('192.168.')) return true;
+  if (cleaned.startsWith('192.168.')) return true;
+  // 100.64.0.0/10 (Carrier-grade NAT: 100.64.0.0 - 100.127.255.255)
+  if (cleaned.startsWith('100.')) {
+    const parts = cleaned.split('.');
+    const second = parseInt(parts[1], 10);
+    if (!isNaN(second) && second >= 64 && second <= 127) return true;
+  }
 
   // 172.16.0.0/12 (172.16.0.0 - 172.31.255.255)
-  if (ip.startsWith('172.')) {
-    const parts = ip.split('.');
+  if (cleaned.startsWith('172.')) {
+    const parts = cleaned.split('.');
     const second = parseInt(parts[1], 10);
     if (!isNaN(second) && second >= 16 && second <= 31) return true;
   }
 
   // IPv6 Checks
   // fc00::/7 (Unique Local Address)
-  const lower = ip.toLowerCase();
-  if (lower.startsWith('fc00:') || lower.startsWith('fd') || lower.startsWith('fc')) return true;
-  // fe80::/10 (Link-local)
-  if (lower.startsWith('fe80:')) return true;
+  if (cleaned.startsWith('fc') || cleaned.startsWith('fd')) return true;
+  // fe80::/10 (Link-local: fe80 - febf)
+  if (/^fe[89ab][0-9a-f]:/.test(cleaned)) return true;
 
   return false;
 }
@@ -172,14 +201,21 @@ export async function scrapeJobUrl(url: string) {
 
   // Extract readable text via Jina Reader, fallback to stripped HTML
   let readableText = '';
+  const jinaController = new AbortController();
+  const jinaTimeoutId = setTimeout(() => jinaController.abort(), 8000);
   try {
     const jinaRes = await fetch(`https://r.jina.ai/${encodeURI(resolvedUrl)}`, {
       headers: { 'X-Target-Selector': 'body' },
+      signal: jinaController.signal,
     });
     if (jinaRes.ok) {
       readableText = await jinaRes.text();
     }
-  } catch {}
+  } catch {
+    // Fallback to local cheerio extraction
+  } finally {
+    clearTimeout(jinaTimeoutId);
+  }
 
   if (!readableText || readableText.length < 300) {
     $('script, style, nav, footer, header, noscript, svg').remove();

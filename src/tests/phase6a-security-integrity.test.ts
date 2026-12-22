@@ -49,12 +49,14 @@ vi.mock('@google/genai', () => ({
 
 vi.mock('@/lib/ai/provider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ai/provider')>();
+  const mockFn = vi.fn(async (params: { schema: { parse: (v: unknown) => unknown } }) => {
+    const res = await mockGenerateContent(params);
+    return params.schema.parse(JSON.parse(res.text));
+  });
   return {
     ...actual,
-    generateJSON: vi.fn(async (params: { schema: { parse: (v: unknown) => unknown } }) => {
-      const res = await mockGenerateContent(params);
-      return params.schema.parse(JSON.parse(res.text));
-    }),
+    generateJSON: mockFn,
+    callAI: mockFn,
   };
 });
 
@@ -95,7 +97,7 @@ describe('Phase 6A: Security, Evaluation Integrity & Contract Repair', () => {
       }
       return {};
     });
-    mockRpc.mockResolvedValueOnce({ data: { success: true, charged: true }, error: null });
+    mockRpc.mockResolvedValueOnce({ data: { success: true, charged: true, session_id: SESSION_ID }, error: null });
     mockAuthTokensCreate.mockResolvedValueOnce({ name: 'ephemeral-token-123' });
 
     const res = await startPost(
@@ -218,6 +220,12 @@ describe('Phase 6A: Security, Evaluation Integrity & Contract Repair', () => {
       return {};
     });
 
+    mockRpc
+      .mockResolvedValueOnce({
+        data: [{ claimed: true, claim_token: 'claim-token-1', already_evaluated: false }],
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: true, error: null });
     mockGenerateContent.mockResolvedValueOnce({
       text: JSON.stringify({
         overall_score: 85,
@@ -252,8 +260,11 @@ describe('Phase 6A: Security, Evaluation Integrity & Contract Repair', () => {
     expect(geminiInput).toContain('singleflight request coalescing');
 
     // Persisted transcript_json must not be overwritten by client payload
-    const updatePayload = mockSessionUpdate.mock.calls[0][0];
-    expect(updatePayload).not.toHaveProperty('transcript_json');
+    const completeCall = mockRpc.mock.calls.find(
+      (c) => c[0] === 'complete_interview_evaluation'
+    );
+    expect(completeCall).toBeDefined();
+    expect(completeCall?.[1]).not.toHaveProperty('transcript_json');
   });
 
   it('C3: POST /api/interview/evaluate rejects cross-user / missing session with 404 and insufficient transcript with 422', async () => {
@@ -465,6 +476,12 @@ describe('Phase 6A: Security, Evaluation Integrity & Contract Repair', () => {
       return {};
     });
 
+    mockRpc
+      .mockResolvedValueOnce({
+        data: [{ claimed: true, claim_token: 'claim-token-1', already_evaluated: false }],
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: true, error: null });
     mockGenerateContent.mockResolvedValueOnce({
       text: JSON.stringify({
         primary_failure_driver: 'true_skill_gap',

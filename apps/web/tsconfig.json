@@ -1,0 +1,37 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "incremental": true,
+    "jsx": "react-jsx",
+    "plugins": [{ "name": "next" }],
+    "paths": {
+      "@/lib/schemas": ["../../packages/shared/src/schemas.ts"],
+      "@/lib/schemas/*": ["../../packages/shared/src/*"],
+      "@/lib/supabase/*": ["../../packages/database/src/supabase/*"],
+      "@/lib/store/*": ["../../packages/database/src/store/*"],
+      "@/lib/credits": ["../../packages/database/src/credits.ts"],
+      "@/lib/rate-limit": ["../../packages/database/src/rate-limit.ts"],
+      "@/lib/ai/*": ["../../packages/ai-provider/src/*"],
+      "@/lib/intelligence/*": ["../../packages/intelligence/src/*"],
+      "@/lib/tailoring/generateDiffs": ["../../packages/intelligence/src/tailoring/generateDiffs.ts"],
+      "@/lib/tailoring/factGuard": ["../../packages/intelligence/src/tailoring/factGuard.ts"],
+      "@/lib/tailoring/buildFinalResumeData": ["../../packages/pdf/src/buildFinalResumeData.ts"],
+      "@/components/resume/TraceA4PdfDocument": ["../../packages/pdf/src/TraceA4PdfDocument.tsx"],
+      "@/lib/pipeline/*": ["../../packages/pipeline/src/*"],
+      "@/*": ["./src/*", "../../src/*"],
+      "@trace/engine": ["../../packages/engine/src/index.ts"],
+      "@trace/shared": ["../../packages/shared/src/index.ts"],
+      "@trace/database": ["../../packages/database/src/index.ts"],
+      "@trace/ai-provider": ["../../packages/ai-provider/src/index.ts"],
+      "@trace/intelligence": ["../../packages/intelligence/src/index.ts"],
+      "@trace/pipeline": ["../../packages/pipeline/src/index.ts"],
+      "@trace/pdf": ["../../packages/pdf/src/index.ts"],
+      "@trace/match-core": ["../../packages/match-core/src/index.ts"]
+    }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}

@@ -1,8 +1,9 @@
+import React from 'react';
 import { describe, it, expect } from 'vitest';
 import { extractText } from 'unpdf';
 import { renderToBuffer } from '@react-pdf/renderer';
-import { createResumeDocument } from '@/components/ResumePDFDocument';
-import { Resume } from '@/lib/schemas';
+import { TraceA4PdfDocument } from '@/components/resume/TraceA4PdfDocument';
+import { Resume, normalizeResume } from '@/lib/schemas';
 
 describe('PDF Text Extraction CPU Time Benchmark', () => {
   it('extracts text from a large real resume PDF well under the 2-second CPU limit', async () => {
@@ -87,7 +88,9 @@ describe('PDF Text Extraction CPU Time Benchmark', () => {
     };
 
     // Render real valid multi-page PDF document buffer
-    const doc = createResumeDocument(heavyResume);
+    const doc = React.createElement(TraceA4PdfDocument, {
+      data: normalizeResume(heavyResume),
+    }) as Parameters<typeof renderToBuffer>[0];
     const pdfBuffer = await renderToBuffer(doc);
     expect(pdfBuffer.byteLength).toBeGreaterThan(5000);
 

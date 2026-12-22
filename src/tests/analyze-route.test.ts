@@ -101,6 +101,9 @@ function setupSupabase(options?: { failStepPersist?: boolean; failRunPersist?: b
             single: vi.fn().mockResolvedValue({ data: { id: 'job-1' }, error: null }),
           }),
         }),
+        update: vi.fn().mockReturnValue({
+          eq: vi.fn().mockResolvedValue({ error: null }),
+        }),
       };
     }
     if (table === 'applications') {
@@ -209,7 +212,7 @@ describe('POST /api/analyze (Phase 6C.3.3)', () => {
     });
   });
 
-  it('returns HTTP 500 on pipeline failure and preserves original error even if failure persistence fails', async () => {
+  it('returns HTTP 500 on pipeline failure, attributes failing step, and preserves original error even if failure persistence fails', async () => {
     setupSupabase({ failStepPersist: true, failRunPersist: true });
     mockRunJobReaderAgent.mockRejectedValueOnce(new Error('JobReader AI timeout'));
 
@@ -217,5 +220,35 @@ describe('POST /api/analyze (Phase 6C.3.3)', () => {
     expect(res.status).toBe(500);
     const json = await res.json();
     expect(json.error).toBe('JobReader AI timeout');
+    expect(mockStepUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', error: 'JobReader AI timeout' })
+    );
+    expect(mockRunUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', current_step: 'job_read' })
+    );
+  });
+
+  it('attributes match stage failure to match', async () => {
+    mockRunMatcherAgent.mockRejectedValueOnce(new Error('Matcher AI error'));
+
+    const res = await POST(createFormRequest());
+    expect(res.status).toBe(500);
+    expect(mockRunUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', current_step: 'match' })
+    );
+  });
+
+  it('rejects empty or short job descriptions with HTTP 400 before running AI', async () => {
+    const form = new FormData();
+    form.append('resumeId', 'res-1');
+    form.append('jobText', 'Too short');
+    const req = new NextRequest('http://localhost/api/analyze', {
+      method: 'POST',
+      body: form,
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(400);
+    expect(mockRunJobReaderAgent).not.toHaveBeenCalled();
   });
 });

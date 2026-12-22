@@ -1,4 +1,4 @@
-import { GhostResult } from './schemas';
+import { GhostResult } from '@trace/shared';
 
 export interface GhostEvaluationInput {
   raw_text: string;

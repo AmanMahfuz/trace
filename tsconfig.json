@@ -1,11 +1,16 @@
 {
   "compilerOptions": {
     "target": "ES2017",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "module": "esnext",
     "moduleResolution": "bundler",
@@ -19,8 +24,73 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"],
-      "@trace/engine": ["./packages/engine/src/index.ts"]
+      "@/lib/schemas": [
+        "./packages/shared/src/schemas.ts"
+      ],
+      "@/lib/schemas/*": [
+        "./packages/shared/src/*"
+      ],
+      "@/lib/supabase/*": [
+        "./packages/database/src/supabase/*"
+      ],
+      "@/lib/store/*": [
+        "./packages/database/src/store/*"
+      ],
+      "@/lib/credits": [
+        "./packages/database/src/credits.ts"
+      ],
+      "@/lib/rate-limit": [
+        "./packages/database/src/rate-limit.ts"
+      ],
+      "@/lib/ai/*": [
+        "./packages/ai-provider/src/*"
+      ],
+      "@/lib/intelligence/*": [
+        "./packages/intelligence/src/*"
+      ],
+      "@/lib/tailoring/generateDiffs": [
+        "./packages/intelligence/src/tailoring/generateDiffs.ts"
+      ],
+      "@/lib/tailoring/factGuard": [
+        "./packages/intelligence/src/tailoring/factGuard.ts"
+      ],
+      "@/lib/tailoring/buildFinalResumeData": [
+        "./packages/pdf/src/buildFinalResumeData.ts"
+      ],
+      "@/components/resume/TraceA4PdfDocument": [
+        "./packages/pdf/src/TraceA4PdfDocument.tsx"
+      ],
+      "@/lib/pipeline/*": [
+        "./packages/pipeline/src/*"
+      ],
+      "@/*": [
+        "./apps/web/src/*",
+        "./src/*"
+      ],
+      "@trace/engine": [
+        "./packages/engine/src/index.ts"
+      ],
+      "@trace/shared": [
+        "./packages/shared/src/index.ts"
+      ],
+      "@trace/database": [
+        "./packages/database/src/index.ts"
+      ],
+      "@trace/ai-provider": [
+        "./packages/ai-provider/src/index.ts"
+      ],
+      "@trace/intelligence": [
+        "./packages/intelligence/src/index.ts"
+      ],
+      "@trace/pipeline": [
+        "./packages/pipeline/src/index.ts"
+      ],
+      "@trace/pdf": [
+        "./packages/pdf/src/index.ts"
+      ],
+      "@trace/match-core": [
+        "./packages/match-core/src/index.ts"
+      ]
     }
   },
   "include": [
@@ -31,5 +101,11 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "scripts", "src/tests", "supabase", "tests"]
+  "exclude": [
+    "node_modules",
+    "scripts",
+    "src/tests",
+    "supabase",
+    "tests"
+  ]
 }

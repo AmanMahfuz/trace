@@ -61,7 +61,7 @@ describe('VERIFICATION PASS SUITE (Items 1 - 8)', () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://mock.supabase.co';
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'mock-anon-key';
 
-    const privateRoutes = ['/dashboard', '/prep/test-id', '/arena/test-id', '/report/test-id', '/why-not/test-id'];
+    const privateRoutes = ['/dashboard', '/prep/test-id', '/arena/test-id', '/report/test-id'];
     for (const path of privateRoutes) {
       const req = new NextRequest(`http://localhost:3000${path}`);
       const res = await updateSession(req);

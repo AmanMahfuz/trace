@@ -24,6 +24,7 @@ const mockGenerateJSON = vi.fn();
 
 vi.mock('@/lib/ai/provider', () => ({
   generateJSON: (...args: unknown[]) => mockGenerateJSON(...args),
+  callAI: (...args: unknown[]) => mockGenerateJSON(...args),
   AIUnavailableError: class AIUnavailableError extends Error {},
 }));
 

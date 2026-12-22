@@ -304,7 +304,16 @@ export class ModelRouter implements Router {
     const effectiveTemp = req.temperature ?? 0; // Default temperature 0 for scoring/extraction
 
     // 1. Cache lookup
-    const cacheKey = req.cacheKey || (await this.cache.generateKey(req.task, req.promptVersion, req.prompt));
+    const cacheKey =
+      req.cacheKey ||
+      (await this.cache.generateKey(req.task, req.promptVersion, {
+        mode: 'json',
+        system: req.system ?? '',
+        prompt: req.prompt,
+        tier: req.tier,
+        temperature: effectiveTemp,
+        userId: req.sensitivity === 'personal' ? (req.userId ?? 'anon') : 'public',
+      }));
     const cachedData = await this.cache.get<T>(cacheKey, req.promptVersion);
     if (cachedData !== null) {
       const parsed = req.schema.safeParse(cachedData);
@@ -491,7 +500,16 @@ export class ModelRouter implements Router {
     const effectiveTemp = req.temperature ?? 0;
 
     // 1. Cache lookup
-    const cacheKey = req.cacheKey || (await this.cache.generateKey(req.task, req.promptVersion, req.prompt));
+    const cacheKey =
+      req.cacheKey ||
+      (await this.cache.generateKey(req.task, req.promptVersion, {
+        mode: 'json',
+        system: req.system ?? '',
+        prompt: req.prompt,
+        tier: req.tier,
+        temperature: effectiveTemp,
+        userId: req.sensitivity === 'personal' ? (req.userId ?? 'anon') : 'public',
+      }));
     const cachedText = await this.cache.get<string>(cacheKey, req.promptVersion);
     if (cachedText !== null && typeof cachedText === 'string') {
       return {

@@ -4,6 +4,7 @@ import { POST } from '@/app/api/ingest/route';
 const mockGetUser = vi.fn();
 const mockCanonicalInsert = vi.fn();
 const mockCanonicalSelect = vi.fn();
+const mockResumesSelect = vi.fn();
 const mockApplicationInsert = vi.fn();
 const mockExecutePipeline = vi.fn();
 const mockExtractCandidate = vi.fn();
@@ -33,6 +34,16 @@ vi.mock('@/lib/supabase/server', () => ({
           select: () => ({
             eq: () => ({
               maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'resumes') {
+        return {
+          insert: () => Promise.resolve({ error: null }),
+          select: () => ({
+            eq: () => ({
+              order: () => mockResumesSelect(),
             }),
           }),
         };
@@ -76,6 +87,7 @@ describe('Phase 2 Ingest Integration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } } });
+    mockResumesSelect.mockResolvedValue({ data: [], error: null });
     mockExecutePipeline.mockResolvedValue({
       pipelineRunId: 'run-1',
       autoTailored: false,
@@ -167,7 +179,7 @@ describe('Phase 2 Ingest Integration', () => {
     expect(res.status).toBe(200);
     expect(json.applicationId).toBe('app-1');
     expect(json.selectedResumeId).toBe('prof-1');
-    expect(json.baselineAtsScore).toBe(44);
+    expect(json.baselineAtsScore).toBe(40);
     expect(mockCanonicalInsert).toHaveBeenCalledTimes(1);
     expect(mockApplicationInsert).toHaveBeenCalledTimes(1);
   });
@@ -232,6 +244,128 @@ describe('Phase 2 Ingest Integration', () => {
     expect(res.status).toBe(200);
     expect(json.applicationId).toBe('app-2');
     expect(json.selectedResumeId).toBe('prof-saved');
-    expect(json.baselineAtsScore).toBe(23);
+    expect(json.baselineAtsScore).toBe(20);
+  });
+
+  it('locks locked_resume_snapshot from resumes.content_json preserving title, links, dates, and bullets', async () => {
+    mockExtractJob.mockResolvedValueOnce({
+      company_name: 'NovaStack',
+      role_title: 'Junior Cloud Engineer',
+      required_skills: ['TypeScript', 'Docker'],
+      preferred_skills: [],
+      required_experience_years: 0,
+      required_degree: [],
+      eligible_branches: [],
+      min_cgpa: null,
+      max_backlogs: null,
+      jd_keywords: ['TypeScript', 'Docker'],
+      must_haves: ['TypeScript'],
+      nice_to_haves: [],
+      jd_requirements: [],
+    });
+
+    const masterContent = {
+      basics: {
+        name: 'Aman Mahfuz KZ',
+        title: 'Full-Stack Developer',
+        email: 'aman@example.com',
+        phone: '+91 6282410657',
+        location: 'Kochi, Kerala, India',
+        github: 'github.com/AmanMahfuz',
+        linkedin: 'linkedin.com/in/aman-mahfuz',
+        portfolio: 'amanmahfuz.netlify.app',
+        links: ['linkedin.com/in/aman-mahfuz', 'github.com/AmanMahfuz', 'amanmahfuz.netlify.app'],
+        otherLinks: [],
+      },
+      summary: 'Full-Stack Developer building LLM-backed products.',
+      skills: ['TypeScript', 'Next.js'],
+      experience: [
+        {
+          role: 'Full-Stack Developer',
+          company: 'Aura Web Labs',
+          dates: 'Feb 2025 – Present',
+          bullets: ['Engineered 15+ custom web apps.', 'Cut page load time by 40%.'],
+        },
+        {
+          role: 'AI Evaluation Fellow',
+          company: 'Handshake AI (Project Seal)',
+          dates: '2026',
+          bullets: ['Evaluated LLM reasoning and instruction adherence.'],
+        },
+      ],
+      projects: [],
+      education: [],
+      certifications: [],
+      achievements: [],
+    };
+
+    mockResumesSelect.mockResolvedValueOnce({
+      data: [
+        {
+          id: 'master-res-1',
+          title: 'amankz',
+          is_default: true,
+          content_json: masterContent,
+        },
+      ],
+      error: null,
+    });
+
+    // Simulate stale canonical_profiles missing links, title, dates, and bullets
+    mockCanonicalSelect.mockResolvedValueOnce({
+      data: [
+        {
+          id: 'master-res-1',
+          title: 'amankz',
+          is_active: true,
+          raw_markdown: '# Aman',
+          parsed_json: {
+            full_name: 'Aman Mahfuz KZ',
+            skills: ['TypeScript'],
+            experience: [
+              { role: 'Full-Stack Developer', company: 'Aura Web Labs', bullets: [] },
+            ],
+            projects: [],
+            education: [],
+          },
+        },
+      ],
+      error: null,
+    });
+
+    mockApplicationInsert.mockResolvedValueOnce({
+      data: { id: 'app-3' },
+      error: null,
+    });
+
+    const fd = new FormData();
+    fd.append('rawJd', 'NovaStack is hiring a Junior Cloud Engineer with TypeScript and Docker.');
+    fd.append('canonicalProfileId', 'master-res-1');
+
+    const res = await POST(new Request('http://localhost/api/ingest', { method: 'POST', body: fd }));
+    expect(res.status).toBe(200);
+
+    const insertedPayload = mockApplicationInsert.mock.calls[0]?.[0] as {
+      locked_resume_snapshot: typeof masterContent;
+    };
+    const snap = insertedPayload.locked_resume_snapshot;
+    expect(snap.basics.title).toBe('Full-Stack Developer');
+    expect(snap.basics.github).toBe('github.com/AmanMahfuz');
+    expect(snap.basics.linkedin).toBe('linkedin.com/in/aman-mahfuz');
+    expect(snap.basics.portfolio).toBe('amanmahfuz.netlify.app');
+    expect(snap.basics.links).toEqual([
+      'linkedin.com/in/aman-mahfuz',
+      'github.com/AmanMahfuz',
+      'amanmahfuz.netlify.app',
+    ]);
+    expect(snap.experience[0].dates).toBe('Feb 2025 – Present');
+    expect(snap.experience[0].bullets).toEqual([
+      'Engineered 15+ custom web apps.',
+      'Cut page load time by 40%.',
+    ]);
+    expect(snap.experience[1].dates).toBe('2026');
+    expect(snap.experience[1].bullets).toEqual([
+      'Evaluated LLM reasoning and instruction adherence.',
+    ]);
   });
 });

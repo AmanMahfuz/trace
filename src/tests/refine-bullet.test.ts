@@ -18,11 +18,12 @@ vi.mock('@/lib/ai/provider', async (importOriginal) => {
   return {
     ...actual,
     generateJSON: vi.fn(),
+    callAI: vi.fn(),
   };
 });
 
 describe('POST /api/resumes/refine-bullet (Phase 6C.2.2)', () => {
-  const mockGenerateJSON = vi.mocked(providerModule.generateJSON);
+  const mockGenerateJSON = vi.mocked(providerModule.callAI);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -71,8 +72,8 @@ describe('POST /api/resumes/refine-bullet (Phase 6C.2.2)', () => {
           change_note: 'Added verified database context',
         },
         {
-          rewritten_text: 'Delivered Node.js REST endpoints for payments.',
-          bolded_markdown: 'Delivered **Node.js** REST endpoints for payments.',
+          rewritten_text: 'Delivered Node.js backend endpoints with PostgreSQL.',
+          bolded_markdown: 'Delivered **Node.js** backend endpoints with **PostgreSQL**.',
           change_note: 'Concise action-oriented phrasing',
         },
       ],
