@@ -340,7 +340,17 @@ export function TailoredCanvas({
               <span
                 role="button"
                 tabIndex={0}
-                title="Double-click to add headline"
+                title="Click to add headline"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditingKey(null);
+                  onDoubleClickTarget?.({
+                    targetId: 'basics.title',
+                    sectionPath: 'basics.title',
+                    text: '',
+                    sectionType: 'summary',
+                  });
+                }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
                   setEditingKey(null);

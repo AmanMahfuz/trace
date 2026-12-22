@@ -14,6 +14,10 @@ const VerifySkillSchema = z.object({
   autoAccept: z.boolean().optional(),
 });
 
+const AddSkillsOnlySchema = z.object({
+  skillsOnly: z.array(z.string().trim().min(1).max(80)).min(1).max(25),
+});
+
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -28,9 +32,60 @@ export async function POST(
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const rawJson = await req.json().catch(() => null);
+  const skillsOnlyParsed = AddSkillsOnlySchema.safeParse(rawJson);
+  if (skillsOnlyParsed.success) {
+    const uniqueSkills = Array.from(
+      new Set(skillsOnlyParsed.data.skillsOnly.map((s) => s.trim()).filter(Boolean))
+    );
+    const { data: app, error: appErr } = await supabase
+      .from('applications')
+      .select('id')
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .single();
+    if (appErr || !app) {
+      return NextResponse.json({ error: 'Application not found' }, { status: 404 });
+    }
+    const { data: inserted, error: insErr } = await supabase
+      .from('resume_diffs')
+      .insert({
+        application_id: id,
+        user_id: user.id,
+        section_path: 'skills.add',
+        original_text: '(Added to Technical Skills)',
+        proposed_text: uniqueSkills.join(', '),
+        reasoning: `Added directly to Technical Skills (listed only): ${uniqueSkills.join(', ')}`,
+        approval_status: 'accepted',
+        hallucination_flag: false,
+      })
+      .select('id, section_path, original_text, proposed_text, reasoning, approval_status')
+      .single();
+    if (insErr || !inserted) {
+      return NextResponse.json(
+        { error: insErr?.message || 'Could not add skills.' },
+        { status: 500 }
+      );
+    }
+    return NextResponse.json(
+      {
+        diff: {
+          id: inserted.id,
+          section_path: inserted.section_path,
+          original_text: inserted.original_text,
+          suggested_text: inserted.proposed_text,
+          rationale: inserted.reasoning,
+          diff_type: 'missing_skill',
+          status: inserted.approval_status,
+        },
+      },
+      { status: 201 }
+    );
+  }
+
   let body: z.infer<typeof VerifySkillSchema>;
   try {
-    body = VerifySkillSchema.parse(await req.json());
+    body = VerifySkillSchema.parse(rawJson);
   } catch (err: unknown) {
     const msg =
       err instanceof z.ZodError

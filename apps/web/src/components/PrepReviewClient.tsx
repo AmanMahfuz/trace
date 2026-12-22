@@ -382,6 +382,8 @@ export function PrepReviewClient({
   const [whereUsed, setWhereUsed] = useState('');
   const [whatDid, setWhatDid] = useState('');
   const [resultText, setResultText] = useState('');
+  const [quickGapSkills, setQuickGapSkills] = useState<string[]>([]);
+  const [addingQuickGapSkills, setAddingQuickGapSkills] = useState(false);
   const [gapDecisions, setGapDecisions] = useState<
     Record<string, 'used' | 'learning' | 'not_me' | 'skipped'>
   >(() => {
@@ -1016,6 +1018,10 @@ export function PrepReviewClient({
     (evidenceSkill && (liveMissing.includes(evidenceSkill) || liveListedOnly.some((e) => e.name === evidenceSkill))
       ? evidenceSkill
       : liveMissing[0]) || '';
+
+  useEffect(() => {
+    setGapPolishedBullets([]);
+  }, [activeGapSkill]);
   const gapPlacements = useMemo(() => {
     if (!activeGapSkill) return [];
     const ranked = suggestPlacements(matchCoreBase, activeGapSkill);
@@ -2822,6 +2828,62 @@ export function PrepReviewClient({
                     </div>
                   )}
 
+                  {/* Multi-select quick add to Skills (listed only in Truth) */}
+                  <div className="rounded-xl bg-white border border-[#BDC9C6] p-3.5 flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[10.5px] uppercase tracking-wider text-[#3E4947] font-semibold">
+                        Quick add to Skills (listed only)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={quickGapSkills.length === 0 || addingQuickGapSkills}
+                        onClick={async () => {
+                          setAddingQuickGapSkills(true);
+                          const res = await fetch(`/api/applications/${applicationId}/verify-skill`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ skillsOnly: quickGapSkills }),
+                          });
+                          const data = (await res.json().catch(() => ({}))) as { diff?: DiffRow; error?: string };
+                          setAddingQuickGapSkills(false);
+                          if (!res.ok || !data.diff) {
+                            setError(data.error || 'Could not add selected skills.');
+                            return;
+                          }
+                          dispatch({ type: 'ADD_DIFF', diff: { ...data.diff, status: 'accepted' } });
+                          showToast(`Added ${quickGapSkills.join(', ')} to Skills (listed only)`);
+                          setQuickGapSkills([]);
+                        }}
+                        className="px-2.5 py-1 rounded bg-[#005C55] text-white text-[11px] font-medium hover:bg-[#0F766E] disabled:opacity-40"
+                      >
+                        {addingQuickGapSkills ? 'Adding…' : `Add selected to Skills${quickGapSkills.length ? ` (${quickGapSkills.length})` : ''}`}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {liveMissing.map((s) => {
+                        const checked = quickGapSkills.includes(s);
+                        return (
+                          <button
+                            key={`qtab-${s}`}
+                            type="button"
+                            onClick={() =>
+                              setQuickGapSkills((prev) =>
+                                prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                              checked
+                                ? 'bg-[#005C55] border-[#005C55] text-white'
+                                : 'bg-[#F7FAF8] border-[#BDC9C6] text-[#181C1C] hover:border-[#005C55]'
+                            }`}
+                          >
+                            {checked ? '✓ ' : '+ '}{s}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Grouped Missing Skills */}
                   <div className="rounded-xl bg-white border border-[#BDC9C6] p-4 flex flex-col gap-3">
                     <div className="flex items-center justify-between gap-2">
@@ -2977,21 +3039,30 @@ export function PrepReviewClient({
                         </div>
                       </div>
 
-                      <Field label="1. Where (ranked by your resume)" htmlFor="easy-gap-placement">
-                        <Select
-                          id="easy-gap-placement"
-                          name="gapPlacement"
-                          value={String(gapPlacementIdx)}
-                          onChange={(e) => setGapPlacementIdx(Number(e.target.value))}
-                        >
-                          <option value="-1">Select job or project...</option>
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[12px] font-medium text-[#181C1C]">1. Where (ranked by your resume)</span>
+                        <div className="flex flex-wrap gap-1.5">
                           {gapPlacements.map((p, idx) => (
-                            <option key={p.itemId} value={idx}>
-                              {p.name} ({p.reason})
-                            </option>
+                            <button
+                              key={p.itemId}
+                              type="button"
+                              onClick={() => setGapPlacementIdx(idx)}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                                gapPlacementIdx === idx
+                                  ? 'bg-[#005C55] border-[#005C55] text-white'
+                                  : 'bg-white border-[#BDC9C6] text-[#181C1C] hover:border-[#005C55]'
+                              }`}
+                            >
+                              {p.name}
+                            </button>
                           ))}
-                        </Select>
-                      </Field>
+                        </div>
+                        {gapPlacementIdx >= 0 && gapPlacements[gapPlacementIdx] && (
+                          <span className="text-[10.5px] text-[#6E7977]">
+                            {gapPlacements[gapPlacementIdx]!.reason}
+                          </span>
+                        )}
+                      </div>
 
                       <div className="flex flex-col gap-1.5">
                         <span className="text-[12px] font-medium text-[#181C1C]">2. How did you use it?</span>
@@ -3741,6 +3812,22 @@ export function PrepReviewClient({
               return next;
             });
             showToast(`Marked ${skills.length} remaining gap${skills.length === 1 ? '' : 's'} as Not me`);
+          }}
+          onAddSkills={async (skills) => {
+            setError(null);
+            const res = await fetch(`/api/applications/${applicationId}/verify-skill`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ skillsOnly: skills }),
+            });
+            const data = (await res.json().catch(() => ({}))) as { diff?: DiffRow; error?: string };
+            if (!res.ok || !data.diff) {
+              setError(data.error || 'Could not add selected skills.');
+              return false;
+            }
+            dispatch({ type: 'ADD_DIFF', diff: { ...data.diff, status: 'accepted' } });
+            showToast(`Added ${skills.join(', ')} to Skills (listed only)`);
+            return true;
           }}
           onAcceptBullet={async ({ skill, placement, use, level, bulletText }) => {
             setError(null);

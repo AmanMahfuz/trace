@@ -27,6 +27,7 @@ export interface GapDrawerProps {
   savingSkill: string | null;
   onDecision: (skill: string, status: GapDecisionStatus) => void;
   onNotMeAllRemaining: (skills: string[]) => void;
+  onAddSkills?: (skills: string[]) => Promise<boolean>;
   onAcceptBullet: (input: {
     skill: string;
     placement: Placement;
@@ -56,6 +57,7 @@ export function GapDrawer({
   savingSkill,
   onDecision,
   onNotMeAllRemaining,
+  onAddSkills,
   onAcceptBullet,
 }: GapDrawerProps) {
   const [selectedSkillByFamily, setSelectedSkillByFamily] = useState<Record<string, string>>({});
@@ -65,6 +67,8 @@ export function GapDrawer({
   const [level, setLevel] = useState<'used_a_little' | 'comfortable' | 'strong'>('comfortable');
   const [detail, setDetail] = useState('');
   const [bulletDraft, setBulletDraft] = useState('');
+  const [quickSkills, setQuickSkills] = useState<string[]>([]);
+  const [addingQuickSkills, setAddingQuickSkills] = useState(false);
 
   // Top 3 groups with at least one unanswered technical/hard-skill gap
   const visibleGroups = useMemo(() => {
@@ -244,6 +248,51 @@ export function GapDrawer({
               : 'Answer only where you really have the experience. Nothing is added to your resume until you accept a bullet.'}
           </p>
 
+          {/* Multi-select quick add to Skills (listed only in Truth) */}
+          {onAddSkills && allUnansweredSkills.length > 0 && (
+            <div className="rounded-lg border border-[#BDC9C6] bg-[#F7FAF8] p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[#3E4947] mr-1">
+                  Quick add to Skills:
+                </span>
+                {allUnansweredSkills.map((skill) => {
+                  const checked = quickSkills.includes(skill);
+                  return (
+                    <button
+                      key={`qd-${skill}`}
+                      type="button"
+                      onClick={() =>
+                        setQuickSkills((prev) =>
+                          prev.includes(skill) ? prev.filter((s) => s !== skill) : [...prev, skill]
+                        )
+                      }
+                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-colors ${
+                        checked
+                          ? 'bg-[#005C55] border-[#005C55] text-white'
+                          : 'bg-white border-[#BDC9C6] text-[#181C1C] hover:border-[#005C55]'
+                      }`}
+                    >
+                      {checked ? '✓ ' : '+ '}{skill}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                disabled={quickSkills.length === 0 || addingQuickSkills}
+                onClick={async () => {
+                  setAddingQuickSkills(true);
+                  const ok = await onAddSkills(quickSkills);
+                  setAddingQuickSkills(false);
+                  if (ok) setQuickSkills([]);
+                }}
+                className="px-2.5 py-1 rounded bg-[#005C55] text-white text-[11px] font-medium hover:bg-[#0F766E] disabled:opacity-40 shrink-0"
+              >
+                {addingQuickSkills ? 'Adding…' : `Add selected to Skills${quickSkills.length ? ` (${quickSkills.length})` : ''}`}
+              </button>
+            </div>
+          )}
+
           {visibleGroups.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {visibleGroups.map((group) => {
@@ -366,33 +415,35 @@ export function GapDrawer({
                 </button>
               </div>
 
-              {/* Placement dropdown ranked by plausibility + reason */}
+              {/* Placement chips ranked by plausibility + reason */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="gap-drawer-placement"
-                    className="font-mono text-[10px] uppercase tracking-wider text-[#3E4947]"
-                  >
+                <div className="flex flex-col gap-1.5">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-[#3E4947]">
                     Job or project (most plausible first)
-                  </label>
-                  <select
-                    id="gap-drawer-placement"
-                    name="gapDrawerPlacement"
-                    value={selectedPlacementId}
-                    onChange={(e) => {
-                      setSelectedPlacementId(e.target.value);
-                      setBulletDraft('');
-                    }}
-                    className="rounded-md border border-[#BDC9C6] bg-white px-2.5 py-1.5 text-[12px] text-[#181C1C] focus:outline-none focus:ring-2 focus:ring-[#005C55]/25"
-                  >
-                    <option value="">Select job or project...</option>
-                    {placements.map((p) => (
-                      <option key={p.itemId} value={p.itemId}>
-                        {p.name}
-                        {p.itemId === COURSE_OPTION_ID ? '' : ` (${p.kind})`}
-                      </option>
-                    ))}
-                  </select>
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {placements.map((p) => {
+                      const active = selectedPlacementId === p.itemId;
+                      return (
+                        <button
+                          key={p.itemId}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPlacementId(p.itemId);
+                            setBulletDraft('');
+                          }}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                            active
+                              ? 'bg-[#005C55] border-[#005C55] text-white'
+                              : 'bg-white border-[#BDC9C6] text-[#181C1C] hover:border-[#005C55]'
+                          }`}
+                        >
+                          {p.name}
+                          {p.itemId === COURSE_OPTION_ID ? '' : ` · ${p.kind}`}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <span className="text-[10.5px] text-[#6E7977]">
                     {activePlacement
                       ? activePlacement.reason

@@ -59,6 +59,10 @@ test('bullet options are plain, contain no numbers, and pass the fact guard', ()
     const g = checkSuggestionFacts({ before: '', after: o, allowedTerms: ['Docker'] });
     assert.ok(g.ok, g.details.join(';'));
   }
+  const lowerPast = gapBulletOptions({ skill: 'CI/CD pipelines', itemName: 'Trace', itemKind: 'project', use: 'configured', detail: 'configured GitHub Actions workflows for builds' });
+  assert.equal(lowerPast[0], 'Configured GitHub Actions workflows for builds (using CI/CD pipelines).');
+  const lowerIrreg = gapBulletOptions({ skill: 'RAG pipelines', itemName: 'Trace', itemKind: 'project', use: 'built', detail: 'built retrieval-augmented matching with RAG pipelines' });
+  assert.equal(lowerIrreg[0], 'Built retrieval-augmented matching with RAG pipelines.');
 });
 
 test('append: a confirmed bullet is added at the end and the truth check passes only with confirmation', () => {

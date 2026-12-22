@@ -205,12 +205,13 @@ export function gapBulletOptions(input: {
   if (detail) {
     const cleaned = detail.replace(/^to\s+/i, '').trim();
     const startsPastTense =
-      /^(?:[A-Z][a-z]+ed|Built|Made|Wrote|Ran|Led|Set|Put|Cut|Sent|Shipped|Owned|Drew|Gave|Found|Held|Kept|Read|Told|Won|Drove|Chose|Spoke|Taught)\b/.test(
+      /^(?:[a-z]+ed|built|made|wrote|ran|led|set|put|cut|sent|shipped|owned|drew|gave|found|held|kept|read|told|won|drove|chose|spoke|taught)\b/i.test(
         cleaned
       );
     const hasSkill = termsFor(skill).regexes.some((r) => r.test(cleaned));
     if (startsPastTense) {
-      options.push(hasSkill ? `${cleaned}.` : `${cleaned} (using ${skill}).`);
+      const capitalized = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+      options.push(hasSkill ? `${capitalized}.` : `${capitalized} (using ${skill}).`);
     } else {
       options.push(`Used ${skill} to ${cleaned}.`);
     }
