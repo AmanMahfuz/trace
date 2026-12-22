@@ -40,8 +40,10 @@ import {
   gapBulletOptions,
   groupGaps,
   indexResume,
+  isSoftSkillRequirement,
   matchAll as coreMatchAll,
   planTailoring,
+  shortName,
   suggestPlacements,
   USE_KINDS,
   validateBrainDump,
@@ -198,40 +200,82 @@ function diffsReducer(state: DiffsState, action: DiffsAction): DiffsState {
 
 function formatSectionLabel(sectionPath: string, resumeDoc?: ReturnType<typeof normalizeResume>): string {
   const clean = sectionPath.trim();
+  if (clean === 'basics.title' || clean === 'title' || clean === 'headline') return 'Headline';
+  if (clean === 'basics.name' || clean === 'name') return 'Name';
+  if (clean === 'basics.location' || clean === 'location') return 'Location';
   if (clean === 'summary' || clean === 'basics.summary') return 'Summary';
   if (clean === 'skills' || clean.startsWith('skills')) return 'Reorder Skills';
   if (clean === 'projects') return 'Reorder Projects';
   if (clean === 'experience') return 'Reorder Experience';
   const expMatch = clean.match(/^experience\[(\d+)\]\.bullets\[(\d+)\]$/);
-  if (expMatch) return `Experience ${Number(expMatch[1]) + 1} · Bullet ${Number(expMatch[2]) + 1}`;
+  if (expMatch) {
+    const eIdx = Number(expMatch[1]);
+    const bIdx = Number(expMatch[2]);
+    const exp = resumeDoc?.experience[eIdx];
+    const label = exp?.company?.trim() || exp?.role?.trim();
+    return label ? `${label} · Bullet ${bIdx + 1}` : `Experience ${eIdx + 1} · Bullet ${bIdx + 1}`;
+  }
   const projMatch = clean.match(/^projects\[(\d+)\]\.bullets\[(\d+)\]$/);
-  if (projMatch) return `Project ${Number(projMatch[1]) + 1} · Bullet ${Number(projMatch[2]) + 1}`;
-  if (resumeDoc && clean.startsWith('bul_')) {
+  if (projMatch) {
+    const pIdx = Number(projMatch[1]);
+    const bIdx = Number(projMatch[2]);
+    const rawName = resumeDoc?.projects[pIdx]?.name?.trim() ?? '';
+    const label = rawName ? shortName(rawName) : '';
+    return label ? `${label} · Bullet ${bIdx + 1}` : `Project ${pIdx + 1} · Bullet ${bIdx + 1}`;
+  }
+  if (resumeDoc) {
     const core = indexResume({
       summary: resumeDoc.summary,
       skills: resumeDoc.skills,
       experience: resumeDoc.experience.map((e) => ({ role: e.role, company: e.company, dates: e.dates, bullets: e.bullets })),
       projects: resumeDoc.projects.map((p) => ({ name: p.name, description: p.description, tech: p.tech, dates: p.dates, bullets: p.bullets })),
     });
+    for (const [eIdx, e] of resumeDoc.experience.entries()) {
+      if (e.id === clean) return e.company ? `Experience · ${e.company}` : `Experience ${eIdx + 1}`;
+      const bIdx = (e.bulletIds ?? []).indexOf(clean);
+      if (bIdx >= 0) {
+        return e.company
+          ? `${e.company} · Bullet ${bIdx + 1}`
+          : `Experience ${eIdx + 1} · Bullet ${bIdx + 1}`;
+      }
+    }
+    for (const [pIdx, p] of resumeDoc.projects.entries()) {
+      if (p.id === clean) return p.name ? `Project · ${p.name}` : `Project ${pIdx + 1}`;
+      const bIdx = (p.bulletIds ?? []).indexOf(clean);
+      if (bIdx >= 0) {
+        return p.name
+          ? `${p.name} · Bullet ${bIdx + 1}`
+          : `Project ${pIdx + 1} · Bullet ${bIdx + 1}`;
+      }
+    }
     for (const e of core.experience) {
-      if (e.bullets.some((b) => b.id === clean)) {
+      if (e.id === clean || e.bullets.some((b) => b.id === clean)) {
         const company = resumeDoc.experience[e.ref]?.company;
-        return company ? `Experience · ${company}` : 'Experience';
+        const bPos = e.bullets.findIndex((b) => b.id === clean);
+        return company
+          ? `${company}${bPos >= 0 ? ` · Bullet ${bPos + 1}` : ''}`
+          : 'Experience';
       }
     }
     for (const p of core.projects) {
-      if (p.bullets.some((b) => b.id === clean)) {
+      if (p.id === clean || p.bullets.some((b) => b.id === clean)) {
         const name = resumeDoc.projects[p.ref]?.name;
-        return name ? `Project · ${name}` : 'Project';
+        const bPos = p.bullets.findIndex((b) => b.id === clean);
+        return name
+          ? `${name}${bPos >= 0 ? ` · Bullet ${bPos + 1}` : ''}`
+          : 'Project';
       }
     }
   }
+  if (/^(exp|proj|bul)_[a-f0-9]+/i.test(clean)) return 'Resume item';
   return clean;
 }
 
 function formatDiffPreviewText(diff: DiffRow, resumeDoc: ReturnType<typeof normalizeResume>): string {
   const raw = diff.suggested_text?.trim() ?? '';
-  if (!raw.startsWith('[')) return diff.suggested_text;
+  if (!raw.startsWith('[')) {
+    return (diff.suggested_text ?? '').replace(/\s+([.,;:!?])/g, '$1');
+  }
   try {
     const arr = JSON.parse(raw);
     if (!Array.isArray(arr)) return diff.suggested_text;
@@ -246,15 +290,36 @@ function formatDiffPreviewText(diff: DiffRow, resumeDoc: ReturnType<typeof norma
         projects: resumeDoc.projects.map((p) => ({ name: p.name, description: p.description, tech: p.tech, dates: p.dates, bullets: p.bullets })),
       });
       const names = arr.map((id) => {
+        const direct = resumeDoc.projects.find((p) => p.id === id);
+        if (direct?.name) return direct.name;
         const p = core.projects.find((c) => c.id === id);
-        return p ? (resumeDoc.projects[p.ref]?.name || String(id)) : String(id);
+        return p ? (resumeDoc.projects[p.ref]?.name || 'Project') : 'Project';
       });
       return `Project order: ${names.join(' → ')}`;
     }
+    // Bullet reorder array (e.g. ["exp_16776d22.519c7d1e", ...])
+    const bulletById = new Map<string, string>();
+    for (const e of resumeDoc.experience) {
+      (e.bulletIds ?? []).forEach((id, i) => {
+        if (e.bullets[i]) bulletById.set(id, e.bullets[i]);
+      });
+    }
+    for (const p of resumeDoc.projects) {
+      (p.bulletIds ?? []).forEach((id, i) => {
+        if (p.bullets[i]) bulletById.set(id, p.bullets[i]);
+      });
+    }
+    const labels = arr.map((id, idx) => {
+      const text = bulletById.get(String(id));
+      if (!text) return `${idx + 1}. Bullet ${idx + 1}`;
+      const clean = text.replace(/\*\*/g, '').trim();
+      return `${idx + 1}. ${clean.length > 52 ? `${clean.slice(0, 52)}…` : clean}`;
+    });
+    return `Bullet order: ${labels.join(' · ')}`;
   } catch {
     // fall through
   }
-  return diff.suggested_text;
+  return (diff.suggested_text ?? '').replace(/\s+([.,;:!?])/g, '$1');
 }
 
 function useAnimatedScore(target: number, durationMs = 420): number {
@@ -330,7 +395,7 @@ export function PrepReviewClient({
     }
   });
   const [reanalyzingAi, setReanalyzingAi] = useState(false);
-  const [gapPlacementIdx, setGapPlacementIdx] = useState<number>(0);
+  const [gapPlacementIdx, setGapPlacementIdx] = useState<number>(-1);
   const [gapUseKind, setGapUseKind] = useState<UseKind>('built');
   const [gapLevel, setGapLevel] = useState<
     'Used at work' | 'Built in a project' | 'Course or tutorial' | 'Basic familiarity'
@@ -456,6 +521,7 @@ export function PrepReviewClient({
   const [savingCopy, setSavingCopy] = useState(false);
   const [savedCopy, setSavedCopy] = useState<{ id: string; title: string } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastAllowUndo, setToastAllowUndo] = useState(true);
   const [deltaFlash, setDeltaFlash] = useState<string | null>(null);
 
   // Add bullet with AI state
@@ -478,8 +544,9 @@ export function PrepReviewClient({
   const [draftingBullet, setDraftingBullet] = useState(false);
   const [addingBullet, setAddingBullet] = useState(false);
 
-  const showToast = (msg: string, deltaLabel?: string) => {
+  const showToast = (msg: string, deltaLabel?: string, allowUndo = true) => {
     setToastMsg(msg);
+    setToastAllowUndo(allowUndo);
     if (deltaLabel) {
       setDeltaFlash(deltaLabel);
       window.setTimeout(() => setDeltaFlash(null), 1500);
@@ -821,20 +888,19 @@ export function PrepReviewClient({
     : null;
 
   const allRequirements = useMemo(
-    () => Array.from(new Set([...matchedSkills, ...weakSkills, ...missingSkills].filter(Boolean))),
+    () =>
+      Array.from(
+        new Set(
+          [...matchedSkills, ...weakSkills, ...missingSkills].filter(
+            (s) => Boolean(s) && !isSoftSkillRequirement(s)
+          )
+        )
+      ),
     [matchedSkills, weakSkills, missingSkills]
   );
   const liveEvidence = useMemo(
     () => matchAll(allRequirements, normalizedFinalResume),
     [allRequirements, normalizedFinalResume]
-  );
-  const liveProvenOrMentioned = useMemo(
-    () => liveEvidence.filter((e) => e.grade === 'Proven' || e.grade === 'Mentioned'),
-    [liveEvidence]
-  );
-  const liveListedOnly = useMemo(
-    () => liveEvidence.filter((e) => e.grade === 'Listed only'),
-    [liveEvidence]
   );
   const matchCoreBase = useMemo(() => toMatchCoreResume(normalizedBase), [normalizedBase]);
   const matchCoreFinal = useMemo(() => toMatchCoreResume(normalizedFinalResume), [normalizedFinalResume]);
@@ -849,9 +915,47 @@ export function PrepReviewClient({
     [parsedJd, matchedSkills, weakSkills, missingSkills]
   );
 
+  const coreFinalEvidence = useMemo(
+    () => (coreRequirements.length > 0 ? coreMatchAll(matchCoreFinal, coreRequirements) : []),
+    [matchCoreFinal, coreRequirements]
+  );
+
+  const liveProvenOrMentioned = useMemo(() => {
+    if (coreRequirements.length > 0) {
+      const ids = new Set(
+        coreFinalEvidence
+          .filter((e) => e.grade === 'proven' || e.grade === 'mentioned')
+          .map((e) => e.requirementId)
+      );
+      return coreRequirements
+        .filter((r) => ids.has(r.id))
+        .map((r) => {
+          const ev = coreFinalEvidence.find((e) => e.requirementId === r.id);
+          return {
+            name: r.name,
+            grade: ev?.grade === 'proven' ? ('Proven' as const) : ('Mentioned' as const),
+            evidence: ev?.hits[0]?.text ?? '',
+          };
+        });
+    }
+    return liveEvidence.filter((e) => e.grade === 'Proven' || e.grade === 'Mentioned');
+  }, [coreRequirements, coreFinalEvidence, liveEvidence]);
+
+  const liveListedOnly = useMemo(() => {
+    if (coreRequirements.length > 0) {
+      const ids = new Set(
+        coreFinalEvidence.filter((e) => e.grade === 'listed').map((e) => e.requirementId)
+      );
+      return coreRequirements
+        .filter((r) => ids.has(r.id))
+        .map((r) => ({ name: r.name, grade: 'Listed only' as const, evidence: '' }));
+    }
+    return liveEvidence.filter((e) => e.grade === 'Listed only');
+  }, [coreRequirements, coreFinalEvidence, liveEvidence]);
+
   const fitSummary = useMemo(
-    () => describeFit(matchCoreBase, coreRequirements),
-    [matchCoreBase, coreRequirements]
+    () => describeFit(matchCoreFinal, coreRequirements),
+    [matchCoreFinal, coreRequirements]
   );
 
   const corePlan = useMemo(
@@ -865,13 +969,18 @@ export function PrepReviewClient({
   );
 
   const liveMissing = useMemo(() => {
-    if (hasStructuredJdReqs) {
-      const ev = coreMatchAll(matchCoreFinal, coreRequirements);
-      const missingIds = new Set(ev.filter((e) => e.grade === 'missing').map((e) => e.requirementId));
-      return coreRequirements.filter((r) => missingIds.has(r.id)).map((r) => r.name);
+    if (coreRequirements.length > 0) {
+      const missingIds = new Set(
+        coreFinalEvidence.filter((e) => e.grade === 'missing').map((e) => e.requirementId)
+      );
+      return coreRequirements
+        .filter((r) => missingIds.has(r.id) && !isSoftSkillRequirement(r.name))
+        .map((r) => r.name);
     }
-    return liveEvidence.filter((e) => e.grade === 'Missing').map((e) => e.name);
-  }, [hasStructuredJdReqs, matchCoreFinal, coreRequirements, liveEvidence]);
+    return liveEvidence
+      .filter((e) => e.grade === 'Missing' && !isSoftSkillRequirement(e.name))
+      .map((e) => e.name);
+  }, [coreRequirements, coreFinalEvidence, liveEvidence]);
 
   const baselineScore = useMemo(
     () => scoreEvidence(matchAll(allRequirements, normalizedBase)),
@@ -940,7 +1049,7 @@ export function PrepReviewClient({
     ];
     return allItems;
   }, [matchCoreBase, activeGapSkill]);
-  const selectedPlacement = gapPlacements[gapPlacementIdx] ?? gapPlacements[0] ?? null;
+  const selectedPlacement = gapPlacementIdx >= 0 ? (gapPlacements[gapPlacementIdx] ?? null) : null;
 
   const startingGapBullets = useMemo(() => {
     if (!activeGapSkill) return [];
@@ -1204,16 +1313,16 @@ export function PrepReviewClient({
     setGapDetail('');
     if (nextUnresolved) {
       setEvidenceSkill(nextUnresolved);
-      setGapPlacementIdx(0);
+      setGapPlacementIdx(-1);
     }
   };
 
   const handleSaveEasyGapBullet = async (bulletText: string) => {
-    if (!activeGapSkill || savingGapBullet) return;
+    if (!activeGapSkill || !selectedPlacement || savingGapBullet) return;
     setError(null);
     setSavingGapBullet(true);
     try {
-      const whereLabel = selectedPlacement?.name || 'Independent Project';
+      const whereLabel = selectedPlacement.name;
       const res = await fetch(`/api/applications/${applicationId}/verify-skill`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1677,12 +1786,22 @@ export function PrepReviewClient({
 
   useEffect(() => {
     if (!hoveredTargetId || studioView !== 'studio' || !originalPaneRef.current) return;
+    // Only auto-scroll when panes are side-by-side (lg >= 1024px); on shorter/narrow screens
+    // stacked layout would jump the whole page down away from the line you are hovering.
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) return;
+    const container = originalPaneRef.current;
     const selector = hoveredTargetId.startsWith('skill:')
       ? '[data-target-id="skills"]'
       : `[data-target-id="${hoveredTargetId.replace(/"/g, '\\"')}"]`;
-    const el = originalPaneRef.current.querySelector(selector);
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const el = container.querySelector<HTMLElement>(selector);
+    if (!el) return;
+    const containerRect = container.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const isAbove = elRect.top < containerRect.top + 24;
+    const isBelow = elRect.bottom > containerRect.bottom - 24;
+    if (isAbove || isBelow) {
+      const targetTop = container.scrollTop + (elRect.top - containerRect.top) - containerRect.height / 3;
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
     }
   }, [hoveredTargetId, studioView]);
 
@@ -1754,7 +1873,7 @@ export function PrepReviewClient({
         id: d.id,
         sectionPath: d.section_path,
         originalText: d.original_text,
-        suggestedText: d.suggested_text,
+        suggestedText: formatDiffPreviewText(d, normalizedBase),
         rationale: d.rationale,
         diffType: d.diff_type,
       };
@@ -1936,7 +2055,9 @@ export function PrepReviewClient({
                   showToast(
                     criticalTruthCount > 0
                       ? `Resolve ${criticalTruthCount} critical Truth flag(s) before downloading.`
-                      : 'Confirm the Truth check before downloading.'
+                      : 'Confirm the Truth check before downloading.',
+                    undefined,
+                    false
                   );
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#FEF3C7] text-[#78350F] border border-[#B45309]/40 hover:bg-[#FDE68A] text-[12px] font-medium transition-colors"
@@ -2042,11 +2163,15 @@ export function PrepReviewClient({
                 JD Match & Fixes
               </button>
             </div>
-            <span>{safeApplyIds.length} safe changes</span>
+            <span>
+              {safeApplyIds.length} safe {safeApplyIds.length === 1 ? 'change' : 'changes'}
+            </span>
             <span aria-hidden="true">·</span>
             <span>{needsReviewCount} needs review</span>
             <span aria-hidden="true">·</span>
-            <span>{liveMissing.length} gaps</span>
+            <span>
+              {liveMissing.length} gap{liveMissing.length === 1 ? '' : 's'}
+            </span>
           </div>
         </div>
       </div>
@@ -2063,7 +2188,7 @@ export function PrepReviewClient({
                   Tailored (Editable)
                 </span>
                 <span className="text-[11px] text-[#6E7977]">
-                  Click to edit · Double-click to refine with AI
+                  Double-click any line to edit or refine
                 </span>
               </div>
               {hiddenSkillIds.length > 0 && (
@@ -2196,7 +2321,7 @@ export function PrepReviewClient({
                   : 'border-transparent text-[#3E4947] hover:text-[#181C1C]'
               }`}
             >
-              Requirements {liveEvidence.length}
+              Requirements {liveProvenOrMentioned.length + liveListedOnly.length + liveMissing.length}
             </button>
             <button
               type="button"
@@ -2322,16 +2447,21 @@ export function PrepReviewClient({
                         </div>
                         {d.diff_type === 'remove' ? (
                           <p className="text-[11.5px] text-[#6E7977] line-through">
-                            {d.original_text}
+                            {d.original_text.replace(/\*\*/g, '')}
                           </p>
                         ) : (
                           <p className="text-[11.5px] text-[#181C1C] leading-snug">
-                            {displayAfter}
+                            {renderRichTailoredText(displayAfter, {
+                              highlightTerm: hoveredKeyword?.term ?? null,
+                              emphasisKeywords,
+                              emphasize: emphasizeKeywords,
+                              variant: 'diff',
+                            })}
                           </p>
                         )}
                         {d.rationale && (
                           <p className="text-[11px] text-[#5A6563] leading-snug">
-                            {d.rationale}
+                            {d.rationale.replace(/\s*\(reorder_(?:projects|skills|bullets|experience)\)/gi, '')}
                           </p>
                         )}
                       </div>
@@ -2404,7 +2534,7 @@ export function PrepReviewClient({
 
                       {d.rationale && (
                         <p className="text-[11.5px] text-[#3E4947] leading-snug">
-                          {d.rationale}
+                          {d.rationale.replace(/\s*\(reorder_(?:projects|skills|bullets|experience)\)/gi, '')}
                         </p>
                       )}
 
@@ -2551,7 +2681,7 @@ export function PrepReviewClient({
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 px-1">
                 <span className="font-mono text-[10.5px] text-[#3E4947]">
-                  {liveProvenOrMentioned.length} proven · {liveListedOnly.length} listed · {liveMissing.length} missing
+                  {liveProvenOrMentioned.length} proven/mentioned · {liveListedOnly.length} listed · {liveMissing.length} missing
                 </span>
                 <button
                   type="button"
@@ -2702,7 +2832,7 @@ export function PrepReviewClient({
                         type="button"
                         onClick={() => {
                           const next = { ...gapDecisions };
-                          for (const s of missingSkills) {
+                          for (const s of liveMissing) {
                             if (!next[s]) next[s] = 'not_me';
                           }
                           setGapDecisions(next);
@@ -2854,14 +2984,12 @@ export function PrepReviewClient({
                           value={String(gapPlacementIdx)}
                           onChange={(e) => setGapPlacementIdx(Number(e.target.value))}
                         >
+                          <option value="-1">Select job or project...</option>
                           {gapPlacements.map((p, idx) => (
                             <option key={p.itemId} value={idx}>
                               {p.name} ({p.reason})
                             </option>
                           ))}
-                          {gapPlacements.length === 0 && (
-                            <option value={0}>Independent Project / Coursework</option>
-                          )}
                         </Select>
                       </Field>
 
@@ -2920,7 +3048,7 @@ export function PrepReviewClient({
                           id="easy-gap-detail"
                           name="gapDetail"
                           type="text"
-                          placeholder={`e.g. run the API locally with ${activeGapSkill}`}
+                          placeholder={`e.g. describe how you used ${activeGapSkill} in this project`}
                           value={gapDetail}
                           onChange={(e) => {
                             setGapDetail(e.target.value);
@@ -2930,32 +3058,40 @@ export function PrepReviewClient({
                       </Field>
 
                       <div className="flex flex-col gap-2 pt-1 border-t border-[#EBEFED]">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11.5px] font-medium text-[#181C1C]">
-                            Pick a truthful bullet (click to add to Changes):
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handlePolishEasyGapBullet}
-                            disabled={polishingGap}
-                            className="text-[11.5px] font-medium text-[#005C55] hover:underline disabled:opacity-50"
-                          >
-                            {polishingGap ? 'Polishing…' : '✨ Polish with AI'}
-                          </button>
-                        </div>
+                        {!selectedPlacement ? (
+                          <p className="text-[11.5px] text-[#6E7977] italic">
+                            Choose the job or project where you used this skill.
+                          </p>
+                        ) : (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11.5px] font-medium text-[#181C1C]">
+                                Pick a truthful bullet (click to add to Changes):
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handlePolishEasyGapBullet}
+                                disabled={polishingGap}
+                                className="text-[11.5px] font-medium text-[#005C55] hover:underline disabled:opacity-50"
+                              >
+                                {polishingGap ? 'Polishing…' : '✨ Polish with AI'}
+                              </button>
+                            </div>
 
-                        {(gapPolishedBullets.length > 0 ? gapPolishedBullets : startingGapBullets).map(
-                          (b, idx) => (
-                            <button
-                              key={`gap-opt-${idx}`}
-                              type="button"
-                              disabled={savingGapBullet}
-                              onClick={() => handleSaveEasyGapBullet(b)}
-                              className="text-left rounded-lg border border-[#BDC9C6] bg-[#F7FAF8] hover:border-[#005C55] hover:bg-[#E8F3F0]/50 px-3 py-2 text-[12px] text-[#181C1C] transition-colors disabled:opacity-50"
-                            >
-                              {b}
-                            </button>
-                          )
+                            {(gapPolishedBullets.length > 0 ? gapPolishedBullets : startingGapBullets).map(
+                              (b, idx) => (
+                                <button
+                                  key={`gap-opt-${idx}`}
+                                  type="button"
+                                  disabled={savingGapBullet}
+                                  onClick={() => handleSaveEasyGapBullet(b)}
+                                  className="text-left rounded-lg border border-[#BDC9C6] bg-[#F7FAF8] hover:border-[#005C55] hover:bg-[#E8F3F0]/50 px-3 py-2 text-[12px] text-[#181C1C] transition-colors disabled:opacity-50"
+                                >
+                                  {b}
+                                </button>
+                              )
+                            )}
+                          </>
                         )}
                       </div>
 
@@ -2963,13 +3099,14 @@ export function PrepReviewClient({
                         <button
                           type="button"
                           onClick={() => {
+                            if (!selectedPlacement) return;
                             const courseworkOption = normalizedBase.education[0]
                               ? `${normalizedBase.education[0].degree}${normalizedBase.education[0].branch ? ` in ${normalizedBase.education[0].branch}` : ''}`
                               : 'academic coursework';
                             const bullet = `Studied ${activeGapSkill} fundamentals through ${courseworkOption}.`;
                             void handleSaveEasyGapBullet(bullet);
                           }}
-                          disabled={savingGapBullet}
+                          disabled={savingGapBullet || !selectedPlacement}
                           className="px-3 py-1.5 rounded-lg border border-[#005C55]/40 bg-[#E8F3F0]/60 text-[#003733] hover:bg-[#E8F3F0] text-[12px] font-medium transition-colors disabled:opacity-50"
                         >
                           Coursework
@@ -3026,7 +3163,7 @@ export function PrepReviewClient({
                               .map((s) => s.trim())
                               .filter(Boolean);
                             const rawClaims: BrainDumpClaim[] = [];
-                            for (const skill of missingSkills) {
+                            for (const skill of liveMissing) {
                               const hitSentence = sentences.find((sent) =>
                                 sent.toLowerCase().includes(skill.toLowerCase())
                               );
@@ -3042,7 +3179,7 @@ export function PrepReviewClient({
                             const checked = validateBrainDump(
                               brainDumpText,
                               rawClaims,
-                              missingSkills.map((name, i) => ({
+                              liveMissing.map((name, i) => ({
                                 id: `gap-${i}`,
                                 name,
                                 level: 'must' as const,
@@ -3585,7 +3722,7 @@ export function PrepReviewClient({
               })),
             ];
           })()}
-          decisions={gapDecisions}
+          decisions={hasHydrated ? gapDecisions : {}}
           savingSkill={savingGapBullet ? activeGapSkill : null}
           onDecision={(skill, status) => {
             setGapDecisions((prev) => ({ ...prev, [skill]: status }));
@@ -3788,7 +3925,11 @@ export function PrepReviewClient({
                         id="inline-seeking-line"
                         name="inlineSeekingLine"
                         type="text"
-                        placeholder={`e.g. Seeking junior ${roleTitle.toLowerCase()} roles`}
+                        placeholder={
+                          /^junior\b/i.test(roleTitle)
+                            ? `e.g. Seeking ${roleTitle.toLowerCase()} roles`
+                            : `e.g. Seeking junior ${roleTitle.toLowerCase()} roles`
+                        }
                         value={seekingLine}
                         onChange={(e) => setSeekingLine(e.target.value)}
                       />
@@ -3826,19 +3967,37 @@ export function PrepReviewClient({
                     <span className="block font-mono text-[9.5px] uppercase tracking-wider text-[#6E7977] mb-1">
                       Before → After
                     </span>
-                    {computeWordDiff(inlineRewriteTarget.text, inlineDraftText).map((seg, i) =>
-                      seg.kind === 'added' ? (
-                        <span key={i} className="bg-[#DCFCE7] text-[#065F46] font-semibold px-0.5 rounded-sm mx-0.5">
+                    {computeWordDiff(inlineRewriteTarget.text, inlineDraftText).map((seg, i, arr) => {
+                      const prev = i > 0 ? arr[i - 1] : null;
+                      const isPunct = /^[.,;:!?)\]]/.test(seg.text);
+                      const needsSpace = Boolean(prev && !isPunct && !/[(\[]$/.test(prev.text));
+                      if (seg.kind === 'added') {
+                        return (
+                          <span key={i}>
+                            {needsSpace ? ' ' : null}
+                            <span className="bg-[#DCFCE7] text-[#065F46] font-semibold px-0.5 rounded-sm">
+                              {seg.text}
+                            </span>
+                          </span>
+                        );
+                      }
+                      if (seg.kind === 'removed') {
+                        return (
+                          <span key={i}>
+                            {needsSpace ? ' ' : null}
+                            <span className="line-through text-[#9F1239] bg-[#FFE4E6]/70 px-0.5 rounded-sm">
+                              {seg.text}
+                            </span>
+                          </span>
+                        );
+                      }
+                      return (
+                        <span key={i}>
+                          {needsSpace ? ' ' : null}
                           {seg.text}
                         </span>
-                      ) : seg.kind === 'removed' ? (
-                        <span key={i} className="line-through text-[#9F1239] bg-[#FFE4E6]/70 px-0.5 rounded-sm mx-0.5">
-                          {seg.text}
-                        </span>
-                      ) : (
-                        <span key={i}> {seg.text} </span>
-                      )
-                    )}
+                      );
+                    })}
                   </div>
                 )}
                 <div className="flex justify-end gap-2">
@@ -3972,19 +4131,37 @@ export function PrepReviewClient({
                     onClick={() => handleApplyInlineRewrite(opt)}
                     className="text-left rounded-lg border border-[#BDC9C6] bg-[#F7FAF8] hover:border-[#005C55] hover:bg-[#E8F3F0]/60 px-3 py-2 text-[11.5px] text-[#181C1C] transition-colors disabled:opacity-50"
                   >
-                    {computeWordDiff(inlineRewriteTarget.text, opt).map((seg, i) =>
-                      seg.kind === 'added' ? (
-                        <span key={i} className="bg-[#DCFCE7] text-[#065F46] font-semibold px-0.5 rounded-sm mx-0.5">
+                    {computeWordDiff(inlineRewriteTarget.text, opt).map((seg, i, arr) => {
+                      const prev = i > 0 ? arr[i - 1] : null;
+                      const isPunct = /^[.,;:!?)\]]/.test(seg.text);
+                      const needsSpace = Boolean(prev && !isPunct && !/[(\[]$/.test(prev.text));
+                      if (seg.kind === 'added') {
+                        return (
+                          <span key={i}>
+                            {needsSpace ? ' ' : null}
+                            <span className="bg-[#DCFCE7] text-[#065F46] font-semibold px-0.5 rounded-sm">
+                              {seg.text}
+                            </span>
+                          </span>
+                        );
+                      }
+                      if (seg.kind === 'removed') {
+                        return (
+                          <span key={i}>
+                            {needsSpace ? ' ' : null}
+                            <span className="line-through text-[#9F1239] bg-[#FFE4E6]/70 px-0.5 rounded-sm">
+                              {seg.text}
+                            </span>
+                          </span>
+                        );
+                      }
+                      return (
+                        <span key={i}>
+                          {needsSpace ? ' ' : null}
                           {seg.text}
                         </span>
-                      ) : seg.kind === 'removed' ? (
-                        <span key={i} className="line-through text-[#9F1239] bg-[#FFE4E6]/70 px-0.5 rounded-sm mx-0.5">
-                          {seg.text}
-                        </span>
-                      ) : (
-                        <span key={i}> {seg.text} </span>
-                      )
-                    )}
+                      );
+                    })}
                   </button>
                 ))}
               </div>
@@ -4000,7 +4177,7 @@ export function PrepReviewClient({
           className="anim-toast-in fixed bottom-5 left-1/2 -translate-x-1/2 z-40 rounded-lg bg-[#2D3130] text-[#EEF1F0] px-4 py-2.5 shadow-lg flex items-center gap-4 text-[12.5px]"
         >
           <span>{toastMsg}</span>
-          {past.length > 0 && (
+          {toastAllowUndo && past.length > 0 && (
             <button
               type="button"
               onClick={handleUndo}

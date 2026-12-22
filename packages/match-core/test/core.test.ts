@@ -383,3 +383,29 @@ test('a generic label like "Databases" is shown by PostgreSQL or Supabase, with 
   assert.equal(matchRequirement(r, req('Cloud platforms')).grade, 'missing');
   assert.equal(matchRequirement(r, req('Docker')).grade, 'missing');
 });
+
+test('PostgreSQL or MySQL in experience/projects counts as mentioned (never proven) for SQL, while NoSQL stays missing', () => {
+  const withPgBullet: ResumeLike = {
+    skills: [],
+    experience: [{ bullets: ['Designed relational schemas in PostgreSQL for an inventory platform.'] }],
+    projects: [],
+  };
+  const ev = matchRequirement(withPgBullet, req('SQL'));
+  assert.equal(ev.grade, 'mentioned');
+  assert.equal(ev.hits[0]!.via, 'PostgreSQL');
+  assert.equal(ev.hits[0]!.weak, true);
+
+  const withLiteralSql: ResumeLike = {
+    skills: [],
+    experience: [{ bullets: ['Wrote complex SQL queries for analytics reporting.'] }],
+    projects: [],
+  };
+  assert.equal(matchRequirement(withLiteralSql, req('SQL')).grade, 'proven');
+
+  const withNoSqlOnly: ResumeLike = {
+    skills: [],
+    experience: [{ bullets: ['Stored session documents in a NoSQL MongoDB store.'] }],
+    projects: [],
+  };
+  assert.equal(matchRequirement(withNoSqlOnly, req('SQL')).grade, 'missing');
+});

@@ -5,7 +5,11 @@ import {
   normalizeResume,
   type ResumeDocument,
 } from './resume-document';
-import { SKILL_CATEGORY_LABELS, type SkillCategoryKey } from './skill-catalog';
+import {
+  SKILL_CATEGORY_KEYS,
+  SKILL_CATEGORY_LABELS,
+  type SkillCategoryKey,
+} from './skill-catalog';
 
 export interface ResumeViewBullet {
   id: string;
@@ -172,21 +176,19 @@ export function buildResumeView(input: ResumeDocument | Record<string, unknown>)
   });
 
   const groups: ResumeViewSkillGroup[] = [];
-  (['languages', 'frameworks', 'databases', 'tools', 'other'] as SkillCategoryKey[]).forEach(
-    (cat) => {
-      const items = data.skillGroups?.[cat] ?? [];
-      if (items.length > 0) {
-        groups.push({
-          key: cat,
-          label: SKILL_CATEGORY_LABELS[cat],
-          items: items.map((name) => ({
-            id: skillIdByLower.get(name.toLowerCase()) ?? `skill-${skillSeq++}`,
-            name,
-          })),
-        });
-      }
+  SKILL_CATEGORY_KEYS.forEach((cat) => {
+    const items = data.skillGroups?.[cat] ?? [];
+    if (items.length > 0) {
+      groups.push({
+        key: cat,
+        label: SKILL_CATEGORY_LABELS[cat],
+        items: items.map((name) => ({
+          id: skillIdByLower.get(name.toLowerCase()) ?? `skill-${skillSeq++}`,
+          name,
+        })),
+      });
     }
-  );
+  });
   if (groups.length === 0 && flatSkills.length > 0) {
     groups.push({ key: 'other', label: 'Skills', items: flatSkills });
   }

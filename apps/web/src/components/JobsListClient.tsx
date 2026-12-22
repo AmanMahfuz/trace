@@ -178,7 +178,7 @@ export function JobsListClient({
                         <p className="text-[12px] text-[#3E4947]">{job.companyName}</p>
                       </td>
                       <td
-                        className={`py-3.5 px-4 font-mono text-[12px] tabular-nums ${
+                        className={`py-3.5 px-4 font-mono text-[12px] tabular-nums whitespace-nowrap ${
                           isStrong ? 'text-[#0F766E]' : 'text-[#78350F]'
                         }`}
                       >
@@ -199,20 +199,20 @@ export function JobsListClient({
                           {statusLabel}
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 text-[#3E4947] tabular-nums">
+                      <td className="py-3.5 px-4 text-[#3E4947] tabular-nums whitespace-nowrap">
                         {formatShortDate(job.createdAt)}
                       </td>
-                      <td className="py-3.5 px-4 text-right">
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
                           <Link
                             href={`/prep/${job.id}`}
-                            className="inline-flex items-center px-3 py-1 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[12px] font-medium transition-colors"
+                            className="inline-flex items-center px-3 py-1 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[12px] font-medium whitespace-nowrap transition-colors"
                           >
                             Review match
                           </Link>
                           <Link
                             href={`/arena/${job.id}/setup`}
-                            className="inline-flex items-center px-3 py-1 rounded-lg border border-[#BDC9C6] bg-white text-[#181C1C] hover:bg-[#F1F4F3] text-[12px] font-medium transition-colors"
+                            className="inline-flex items-center px-3 py-1 rounded-lg border border-[#BDC9C6] bg-white text-[#181C1C] hover:bg-[#F1F4F3] text-[12px] font-medium whitespace-nowrap transition-colors"
                           >
                             Practise
                           </Link>

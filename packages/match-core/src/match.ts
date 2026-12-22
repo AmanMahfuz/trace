@@ -72,9 +72,15 @@ export interface TextMatch {
   hit: boolean;
   weak: boolean;
   via?: string;
+  /** true when satisfied indirectly by a concrete tool (e.g. PostgreSQL -> SQL), excluded from skills-only hits */
+  implied?: boolean;
   /** the exact words in the text that matched (used to emphasise them) */
   matched?: string[];
 }
+
+const IMPLIED_ENGINES: Record<string, string[]> = {
+  sql: ['PostgreSQL', 'MySQL', 'SQLite'],
+};
 
 function matchedWords(regexes: RegExp[], text: string): string[] {
   const out: string[] = [];
@@ -112,10 +118,26 @@ export function makeChecker(req: Requirement): (text: string) => TextMatch {
   const all = termsFor(req.name, req.aliases).regexes;
   const isPhrase = !findGroup(req.name);
   const concept = isPhrase ? conceptFor(req.name) : undefined;
+  const impliedList = IMPLIED_ENGINES[canonicalKey(req.name)]?.map((engine) => ({
+    name: engine,
+    regexes: termsFor(engine).regexes,
+  }));
 
   return (text) => {
     if (own.some((r) => r.test(text))) return { hit: true, weak: false, matched: matchedWords(own, text) };
     if (all.some((r) => r.test(text))) return { hit: true, weak: isPhrase, matched: matchedWords(all, text) };
+    if (impliedList) {
+      const eng = impliedList.find((e) => e.regexes.some((r) => r.test(text)));
+      if (eng) {
+        return {
+          hit: true,
+          weak: true,
+          via: eng.name,
+          implied: true,
+          matched: matchedWords(eng.regexes, text),
+        };
+      }
+    }
     if (concept && concept.patterns.some((p) => p.test(text))) {
       return { hit: true, weak: true, via: 'related', matched: matchedWords(concept.patterns, text) };
     }
@@ -137,7 +159,7 @@ export function matchRequirement(resume: ResumeLike, req: Requirement): Evidence
   const hits: Hit[] = [];
   for (const t of collectTexts(resume)) {
     const m = check(t.text);
-    if (!m.hit) continue;
+    if (!m.hit || (m.implied && t.where === 'skills')) continue;
     hits.push({
       where: t.where,
       text: t.text,

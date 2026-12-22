@@ -14,10 +14,11 @@ export {
   parseRange,
 } from './truth.ts';
 export type { TruthFlag, TruthSeverity, TruthCode, TruthOptions, MonthRange } from './truth.ts';
-export { areaOf, groupGaps, suggestPlacements, gapBulletOptions, validateBrainDump, USE_KINDS } from './gaps.ts';
-export type { Area, GapGroup, Placement, UseKind, BrainDumpClaim, BrainDumpCheck } from './gaps.ts';
+export { areaOf, groupGaps, isSoftSkillRequirement, suggestPlacements, gapBulletOptions, validateBrainDump, bulletMentionsSkill, shortName, oneTapConfirmations, learningPlan, USE_KINDS } from './gaps.ts';
+export type { Area, GapGroup, Placement, UseKind, BrainDumpClaim, BrainDumpCheck, Confirmation, LearnItem } from './gaps.ts';
 export { bulletIdFor } from './core.ts';
-export { checkTitleTruth } from './truth.ts';
+export { checkTitleTruth, evaluateHeadline, suggestBridgeHeadline } from './truth.ts';
+export type { HeadlineTier, HeadlineEvaluation } from './truth.ts';
 export { CONCEPTS, conceptFor } from './concepts.ts';
 export { collectTexts, makeChecker, alternativesOf } from './match.ts';
 export type { TextRef, TextMatch } from './match.ts';

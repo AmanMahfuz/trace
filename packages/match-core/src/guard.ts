@@ -73,7 +73,9 @@ export function checkSuggestionFacts(input: GuardInput): GuardResult {
     return { ok: false, reasons, details };
   }
 
-  if (after.trim() === before.trim()) add('no_change', 'rewrite is identical to the original');
+  // identical once markdown marks and spacing are ignored
+  const plain = (t: string) => t.replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim();
+  if (plain(after) === plain(before)) add('no_change', 'rewrite is identical to the original');
 
   if (/\*\*|__|`|^#{1,6}\s/m.test(after)) add('markdown', 'rewrite contains markdown symbols');
 

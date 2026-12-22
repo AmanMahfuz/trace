@@ -1,6 +1,7 @@
 import {
   describeFit,
   indexResume as indexCoreResume,
+  isSoftSkillRequirement,
   matchAll as coreMatchAll,
   planTailoring,
   scoreEvidence as coreScoreEvidence,
@@ -17,14 +18,19 @@ import {
   stripMarkdownBold,
   type ResumeDocument,
 } from './resume-document';
-import { isGenericSkillPhrase } from './skill-catalog';
+import {
+  isGenericSkillPhrase,
+  normalizeSkillEntry,
+  parseSkillInputText,
+  SKILL_CATEGORY_KEYS,
+} from './skill-catalog';
+
 import {
   canonicalRequirementKey,
   matchRequirement,
   type RequirementGrade,
   type RequirementHit,
 } from './requirement-matcher';
-import { normalizeSkillEntry, parseSkillInputText } from './skill-catalog';
 
 export type SuggestionStatus = 'pending' | 'accepted' | 'rejected' | 'edited' | 'stale';
 export type SuggestionType =
@@ -394,15 +400,14 @@ export function applySuggestions(
       continue;
     }
 
-    // Never overwrite when beforeText is empty (allowed only for append_bullet above)
+    // Never overwrite when beforeText is empty (allowed for append_bullet above, and empty title/summary)
     const beforeNorm = normalizeTextForComparison(s.beforeText ?? '');
-    if (!beforeNorm) {
+    const resolved = resolveTarget(doc, s.target);
+    if (!resolved) {
       stale.push(s.id);
       continue;
     }
-
-    const resolved = resolveTarget(doc, s.target);
-    if (!resolved) {
+    if (!beforeNorm && resolved.kind !== 'title' && resolved.kind !== 'summary') {
       stale.push(s.id);
       continue;
     }
@@ -415,7 +420,7 @@ export function applySuggestions(
         alreadyApplied.push(s.id);
         continue;
       }
-      if (currentNorm !== beforeNorm) {
+      if (currentNorm !== beforeNorm && !(currentNorm === '' && beforeNorm === '')) {
         stale.push(s.id);
         continue;
       }
@@ -430,7 +435,10 @@ export function applySuggestions(
         alreadyApplied.push(s.id);
         continue;
       }
-      if (currentNorm !== beforeNorm) {
+      const beforeLower = beforeNorm.toLowerCase();
+      const isPlaceholderBefore =
+        beforeLower === 'add headline' || beforeLower === 'untitled' || beforeLower === '';
+      if (currentNorm !== beforeNorm && !(currentNorm === '' && isPlaceholderBefore)) {
         stale.push(s.id);
         continue;
       }
@@ -933,12 +941,18 @@ export function extractCoverageRequirements(
       ? gap.missing_skills
       : [];
 
-  const combined = Array.from(new Set([...matched, ...weak, ...missing].filter(Boolean)));
+  const combined = Array.from(
+    new Set([...matched, ...weak, ...missing].filter((s) => Boolean(s) && !isSoftSkillRequirement(String(s))))
+  );
   if (combined.length > 0) return combined;
 
   const jd = (parsedJd ?? {}) as { required_skills?: string[]; preferred_skills?: string[] };
   return Array.from(
-    new Set([...(jd.required_skills ?? []), ...(jd.preferred_skills ?? [])].filter(Boolean))
+    new Set(
+      [...(jd.required_skills ?? []), ...(jd.preferred_skills ?? [])].filter(
+        (s) => Boolean(s) && !isSoftSkillRequirement(String(s))
+      )
+    )
   );
 }
 
@@ -967,6 +981,40 @@ export function toResumeLike(doc: ResumeDocument): ResumeLike {
   };
 }
 
+/**
+ * Split comma + "and" compound skill lists (e.g. "Next.js, TypeScript, and Git")
+ * into atomic requirements while preserving "or" alternatives ("Python or Bash")
+ * and parenthetical qualifiers ("Supabase (Auth, RLS)").
+ */
+const BARE_MODIFIER_RE =
+  /^(?:(?:strong|clear|effective|excellent|good)\s+)?(?:written|verbal|oral|spoken|strong|clear|effective|excellent|good|interpersonal|cross[- ]functional|analytical|critical)$/i;
+
+function splitCompoundRequirement(raw: string): string[] {
+  const clean = raw.trim().replace(/[.;]+$/, '');
+  if (!clean) return [];
+  // Filter whole soft-skill phrases BEFORE splitting on "and" (prevents "written and verbal communication" -> "written")
+  if (isSoftSkillRequirement(clean)) return [];
+  // Keep "or" alternatives intact unless there's also a clear comma+and list
+  if (/\s+or\s+/i.test(clean) && !/,\s*and\s+/i.test(clean)) return [clean];
+  // Keep parenthesized groups intact
+  if (/[()]/.test(clean)) return [clean];
+  if (!clean.includes(',') && !/\s+and\s+/i.test(clean)) return [clean];
+
+  const parts = clean
+    .split(/\s*,\s*(?:and\s+)?|\s+and\s+/i)
+    .map((p) => p.replace(/^(and|or)\s+/i, '').trim())
+    .filter((p) => p.length > 0 && p.length <= 48);
+
+  // Only split when every piece looks like a short atomic skill (never split bare adjective modifiers like "written")
+  if (
+    parts.length < 2 ||
+    parts.some((p) => p.split(/\s+/).length > 5 || BARE_MODIFIER_RE.test(p))
+  ) {
+    return isSoftSkillRequirement(clean) ? [] : [clean];
+  }
+  return parts.filter((p) => !isSoftSkillRequirement(p));
+}
+
 export function extractMatchCoreRequirements(
   parsedJd?: Record<string, unknown> | null,
   gapAnalysis?: GapAnalysisCoverageShape | Record<string, unknown> | null
@@ -983,14 +1031,28 @@ export function extractMatchCoreRequirements(
   };
 
   if (Array.isArray(jd.requirements) && jd.requirements.length > 0) {
-    return jd.requirements
-      .filter((r) => Boolean(r?.name?.trim()))
-      .map((r, idx) => ({
-        id: r.id?.trim() || `req_${idx}`,
-        name: r.name!.trim(),
-        level: r.level === 'nice' ? 'nice' : 'must',
-        ...(Array.isArray(r.aliases) && r.aliases.length > 0 ? { aliases: r.aliases } : {}),
-      }));
+    const out: CoreRequirement[] = [];
+    const seen = new Set<string>();
+    for (let idx = 0; idx < jd.requirements.length; idx++) {
+      const r = jd.requirements[idx];
+      if (!r?.name?.trim()) continue;
+      const pieces = splitCompoundRequirement(r.name);
+      for (const piece of pieces) {
+        if (isSoftSkillRequirement(piece)) continue;
+        const key = piece.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          id: pieces.length === 1 && r.id?.trim() ? r.id.trim() : `req_${out.length}`,
+          name: piece,
+          level: r.level === 'nice' ? 'nice' : 'must',
+          ...(pieces.length === 1 && Array.isArray(r.aliases) && r.aliases.length > 0
+            ? { aliases: r.aliases }
+            : {}),
+        });
+      }
+    }
+    return out;
   }
 
   const reqSkills = Array.isArray(jd.required_skills) ? jd.required_skills : [];
@@ -999,16 +1061,20 @@ export function extractMatchCoreRequirements(
     const out: CoreRequirement[] = [];
     const seen = new Set<string>();
     for (const s of reqSkills) {
-      const clean = s.trim();
-      if (!clean || seen.has(clean.toLowerCase())) continue;
-      seen.add(clean.toLowerCase());
-      out.push({ id: `req_${out.length}`, name: clean, level: 'must' });
+      for (const piece of splitCompoundRequirement(s)) {
+        const key = piece.toLowerCase();
+        if (!piece || isSoftSkillRequirement(piece) || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ id: `req_${out.length}`, name: piece, level: 'must' });
+      }
     }
     for (const s of prefSkills) {
-      const clean = s.trim();
-      if (!clean || seen.has(clean.toLowerCase())) continue;
-      seen.add(clean.toLowerCase());
-      out.push({ id: `req_${out.length}`, name: clean, level: 'nice' });
+      for (const piece of splitCompoundRequirement(s)) {
+        const key = piece.toLowerCase();
+        if (!piece || isSoftSkillRequirement(piece) || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ id: `req_${out.length}`, name: piece, level: 'nice' });
+      }
     }
     return out;
   }
@@ -1189,11 +1255,10 @@ export function computeApplicationCoverage(input: {
       };
     });
 
-  const tailoredResume = applySuggestions(baseResume, pipelineSuggestions).tailored;
+  const tailoredResume = applyAcceptedTailoring(baseResume, pipelineSuggestions).tailored;
 
-  const jdObj = (input.parsedJd ?? {}) as { requirements?: unknown[] };
-  if (Array.isArray(jdObj.requirements) && jdObj.requirements.length > 0) {
-    const coreReqs = extractMatchCoreRequirements(input.parsedJd, input.gapAnalysis);
+  const coreReqs = extractMatchCoreRequirements(input.parsedJd, input.gapAnalysis);
+  if (coreReqs.length > 0) {
     const baseScore = coreScoreEvidence(coreReqs, coreMatchAll(toResumeLike(baseResume), coreReqs)).score;
     const currScore = coreScoreEvidence(coreReqs, coreMatchAll(toResumeLike(tailoredResume), coreReqs)).score;
     return {
@@ -1334,8 +1399,17 @@ export function applyAcceptedTailoring(
       return mapSavedDiffToPipelineSuggestion(item as SavedDiffCoverageInput);
     });
 
+  // Apply content diffs (rewrites, appends, deletes) BEFORE reorders so base-indexed
+  // section paths (e.g. projects[1].bullets[1]) always land on the exact right item.
+  const isReorderType = (t: PipelineSuggestion['type']) =>
+    t === 'reorder_items' || t === 'reorder_bullets' || t === 'reorder_skills';
+  const orderedSuggestions = [
+    ...pipelineSuggestions.filter((s) => !isReorderType(s.type)),
+    ...pipelineSuggestions.filter((s) => isReorderType(s.type)),
+  ];
+
   // Apply explicit accepted diffs first (always against the locked snapshot)
-  const result = applySuggestions(normalizedSnapshot, pipelineSuggestions);
+  const result = applySuggestions(normalizedSnapshot, orderedSuggestions);
   const tailored = result.tailored;
 
   // Apply optional deterministic reorderPlan only when explicit reorder diffs did not override it
@@ -1397,7 +1471,7 @@ export function applyAcceptedTailoring(
       return keep;
     });
     if (tailored.skillGroups) {
-      (['languages', 'frameworks', 'databases', 'tools', 'other'] as const).forEach((cat) => {
+      SKILL_CATEGORY_KEYS.forEach((cat) => {
         tailored.skillGroups[cat] = (tailored.skillGroups[cat] ?? []).filter(
           (s) => keepSkill(s) && !removedNames.has(s.trim().toLowerCase())
         );

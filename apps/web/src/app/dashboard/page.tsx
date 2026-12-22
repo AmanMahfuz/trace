@@ -3,7 +3,12 @@ import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { AppShell } from '@/components/AppShell';
 import { AddJobModalButton } from '@/components/AddJobModalButton';
-import { computeApplicationCoverage, type SavedDiffCoverageInput } from '@/lib/schemas';
+import {
+  computeApplicationCoverage,
+  extractMatchCoreRequirements,
+  type SavedDiffCoverageInput,
+} from '@/lib/schemas';
+import { isSoftSkillRequirement, matchAll as coreMatchAll } from '@trace/match-core';
 
 function formatRelativeTime(iso?: string | null): string {
   if (!iso) return 'Recently';
@@ -48,11 +53,13 @@ export default async function DashboardPage() {
         .select(
           'id, application_id, section_path, original_text, proposed_text, reasoning, approval_status, hallucination_flag'
         )
-        .eq('user_id', user.id),
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: true }),
       supabase
         .from('canonical_profiles')
         .select('id, parsed_json')
-        .eq('user_id', user.id),
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: true }),
     ]);
 
   const apps = applications ?? [];
@@ -86,7 +93,7 @@ export default async function DashboardPage() {
   const canonicalById = new Map<string, unknown>(
     (canonicalProfiles ?? []).map((p) => [p.id as string, p.parsed_json])
   );
-  const coverageByApp = new Map<string, { baseline: number | null; current: number | null }>();
+  const coverageByApp = new Map<string, { baseline: number | null; current: number | null; missing: string[] }>();
   for (const app of apps) {
     const snapshot =
       app.locked_resume_snapshot ??
@@ -98,9 +105,41 @@ export default async function DashboardPage() {
       parsedJd: app.parsed_jd_json as Record<string, unknown> | null,
       suggestions: diffsByApp.get(app.id) ?? [],
     });
+    const coreReqs = extractMatchCoreRequirements(
+      app.parsed_jd_json as Record<string, unknown> | null,
+      app.gap_analysis_json as Record<string, unknown> | null
+    );
+    const resumeLike = {
+      summary: cov.tailoredResume.summary || '',
+      skills: cov.tailoredResume.skills,
+      experience: cov.tailoredResume.experience.map((e) => ({
+        id: e.id,
+        role: e.role,
+        company: e.company,
+        dates: e.dates,
+        bullets: e.bullets,
+      })),
+      projects: cov.tailoredResume.projects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        tech: p.tech,
+        bullets: p.bullets,
+      })),
+    };
+    const coreMissingIds =
+      coreReqs.length > 0
+        ? new Set(
+            coreMatchAll(resumeLike, coreReqs)
+              .filter((e) => e.grade === 'missing')
+              .map((e) => e.requirementId)
+          )
+        : new Set<string>();
+    const covMissing = coreReqs.filter((r) => coreMissingIds.has(r.id)).map((r) => r.name);
     coverageByApp.set(app.id, {
       baseline: cov.baselineCoverage ?? app.baseline_ats_score ?? null,
       current: cov.currentCoverage ?? app.tailored_ats_score ?? app.baseline_ats_score ?? null,
+      missing: covMissing,
     });
   }
 
@@ -135,14 +174,17 @@ export default async function DashboardPage() {
       true_gaps?: string[];
       missing_skills?: string[];
     };
-    const missing = Array.isArray(gap.true_gaps)
+    const missingFromGap = Array.isArray(gap.true_gaps)
       ? gap.true_gaps
       : Array.isArray(gap.missing_skills)
         ? gap.missing_skills
         : [];
+    const liveCovMissing = coverageByApp.get(app.id)?.missing;
+    const missing =
+      liveCovMissing !== undefined ? liveCovMissing : missingFromGap;
     for (const rawSkill of missing) {
       const skill = typeof rawSkill === 'string' ? rawSkill.trim() : '';
-      if (!skill) continue;
+      if (!skill || isSoftSkillRequirement(skill)) continue;
       const existing = missingMap.get(skill);
       if (existing) {
         existing.count += 1;
@@ -174,8 +216,8 @@ export default async function DashboardPage() {
       <main className="flex-1 min-h-screen p-6 sm:p-8 max-w-[1200px] flex flex-col gap-6">
         {/* Header */}
         <header className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="font-headline text-[30px] leading-[36px] font-bold tracking-tight text-[#181C1C]">
+          <div className="min-w-0">
+            <h1 className="font-headline text-[26px] sm:text-[30px] leading-[1.2] font-bold tracking-tight text-[#181C1C] break-words">
               Hi, {firstName}
             </h1>
             <p className="text-[14px] text-[#3E4947] mt-0.5">
@@ -189,7 +231,7 @@ export default async function DashboardPage() {
         </header>
 
         {/* Row 1: Next Step Card */}
-        <section className="rounded-xl bg-white border border-[#005C55] p-6 flex flex-wrap items-center justify-between gap-4">
+        <section className="rounded-xl bg-white border border-[#005C55] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
             <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#005C55]">
               NEXT STEP
@@ -210,7 +252,7 @@ export default async function DashboardPage() {
                       typeof cov.current === 'number' &&
                       cov.current > cov.baseline
                     ) {
-                      return `Accepted rewrites lifted your keyword coverage from ${cov.baseline}% to ${cov.current}% using facts already in your resume.`;
+                      return `Accepted changes lifted your keyword coverage from ${cov.baseline}% to ${cov.current}%.`;
                     }
                     if (cov && typeof cov.current === 'number') {
                       return `Current keyword coverage is ${cov.current}%. Review matched keywords, confirm any missing skills, and download your tailored A4 PDF.`;
@@ -260,10 +302,10 @@ export default async function DashboardPage() {
             <div>
               <span className="text-[13px] font-medium text-[#3E4947]">Resumes</span>
               <p className="font-headline text-[28px] font-bold text-[#181C1C] tabular-nums mt-1">
-                {savedResumes.length}
+                {savedResumes.length + apps.length}
               </p>
               <p className="text-[12px] text-[#6E7977] mt-1">
-                {savedResumes.length} base · {apps.length} tailored
+                {savedResumes.length} saved · {apps.length} tailored
               </p>
             </div>
             <span className="w-9 h-9 rounded-lg bg-[#E8F3F0] text-[#005C55] inline-flex items-center justify-center shrink-0">
@@ -402,7 +444,7 @@ export default async function DashboardPage() {
                           <td className="py-3.5 px-6 text-right">
                             <Link
                               href={isInterview ? `/arena/${app.id}/setup` : `/prep/${app.id}`}
-                              className="font-label text-[13px] font-medium text-[#005C55] hover:underline"
+                              className="font-label text-[13px] font-medium text-[#005C55] hover:underline whitespace-nowrap"
                             >
                               {isInterview ? 'Practise' : 'Review match'}
                             </Link>

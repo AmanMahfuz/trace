@@ -23,7 +23,7 @@ describe('Resume Builder Spec: Skills, Bullet Linter & PDF Export Controls', () 
     expect(normalizeSkillEntry('AWS (S3, EC2)')).toEqual({
       skill: 'AWS (S3, EC2)',
       correctedFrom: undefined,
-      category: 'databases',
+      category: 'tools',
     });
   });
 

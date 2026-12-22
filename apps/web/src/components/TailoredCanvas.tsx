@@ -193,25 +193,37 @@ export function TailoredCanvas({
           }`}
         >
           <span className="text-[11.5px] leading-[1.45] text-[#181C1C]">
-            {segments.map((seg, idx) =>
-              seg.kind === 'added' ? (
-                <span
-                  key={`in-add-${idx}`}
-                  className="bg-[#DCFCE7] text-[#065F46] font-semibold px-1 rounded-sm mx-0.5"
-                >
+            {segments.map((seg, idx) => {
+              const prev = idx > 0 ? segments[idx - 1] : null;
+              const isPunct = /^[.,;:!?)\]]/.test(seg.text);
+              const needsSpace = Boolean(prev && !isPunct && !/[(\[]$/.test(prev.text));
+              if (seg.kind === 'added') {
+                return (
+                  <span key={`in-add-${idx}`}>
+                    {needsSpace ? ' ' : null}
+                    <span className="bg-[#DCFCE7] text-[#065F46] font-semibold px-0.5 rounded-sm">
+                      {seg.text}
+                    </span>
+                  </span>
+                );
+              }
+              if (seg.kind === 'removed') {
+                return (
+                  <span key={`in-rem-${idx}`}>
+                    {needsSpace ? ' ' : null}
+                    <span className="line-through text-[#9F1239] bg-[#FFE4E6]/70 px-0.5 rounded-sm text-[10.5px]">
+                      {seg.text}
+                    </span>
+                  </span>
+                );
+              }
+              return (
+                <span key={`in-same-${idx}`}>
+                  {needsSpace ? ' ' : null}
                   {seg.text}
                 </span>
-              ) : seg.kind === 'removed' ? (
-                <span
-                  key={`in-rem-${idx}`}
-                  className="line-through text-[#9F1239] bg-[#FFE4E6]/70 px-0.5 rounded-sm mx-0.5 text-[10.5px]"
-                >
-                  {seg.text}
-                </span>
-              ) : (
-                <span key={`in-same-${idx}`}> {seg.text} </span>
-              )
-            )}
+              );
+            })}
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -297,7 +309,7 @@ export function TailoredCanvas({
   };
 
   return (
-    <div className="w-full bg-white border border-[#BDC9C6] shadow-paper rounded-md px-6 py-7 sm:px-9 sm:py-9 text-[#181C1C] text-[12px] leading-[1.45] flex flex-col gap-4 transition-all">
+    <div className="w-full overflow-x-hidden bg-white border border-[#BDC9C6] shadow-paper rounded-md px-6 py-7 sm:px-9 sm:py-9 text-[#181C1C] text-[12px] leading-[1.45] flex flex-col gap-4 transition-all">
       {/* Header */}
       <div className="text-center flex flex-col items-center gap-1 border-b border-[#EBEFED] pb-3.5">
         <h2
@@ -315,14 +327,46 @@ export function TailoredCanvas({
           className="w-full max-w-[460px] text-[12px] font-medium text-[#3E4947] group/headline flex items-center justify-center gap-1"
         >
           <div className="flex-1 min-w-0">
-            {renderEditableText({
-              keyId: 'basics.title',
-              sectionPath: 'basics.title',
-              text: view.header.title || 'Add headline',
-              sectionType: 'summary',
-              multiline: false,
-              className: 'text-center',
-            })}
+            {view.header.title ? (
+              renderEditableText({
+                keyId: 'basics.title',
+                sectionPath: 'basics.title',
+                text: view.header.title,
+                sectionType: 'summary',
+                multiline: false,
+                className: 'text-center',
+              })
+            ) : (
+              <span
+                role="button"
+                tabIndex={0}
+                title="Double-click to add headline"
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setEditingKey(null);
+                  onDoubleClickTarget?.({
+                    targetId: 'basics.title',
+                    sectionPath: 'basics.title',
+                    text: '',
+                    sectionType: 'summary',
+                  });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onDoubleClickTarget?.({
+                      targetId: 'basics.title',
+                      sectionPath: 'basics.title',
+                      text: '',
+                      sectionType: 'summary',
+                    });
+                  }
+                }}
+                className="block cursor-pointer rounded px-2 py-0.5 text-center text-[#6E7977] italic hover:bg-[#F7FAF8] hover:text-[#005C55] transition-colors"
+              >
+                Add headline
+              </span>
+            )}
           </div>
           {view.header.title && onDeleteItem && (
             <button
@@ -358,7 +402,18 @@ export function TailoredCanvas({
             {view.header.contactParts.map((part, idx) => (
               <span key={`tc-contact-${idx}`} className="inline-flex items-center gap-2">
                 {idx > 0 && <span className="text-[#BDC9C6]">•</span>}
-                <span>{part.text}</span>
+                {part.href ? (
+                  <a
+                    href={part.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[#005C55] hover:underline"
+                  >
+                    {part.text}
+                  </a>
+                ) : (
+                  <span>{part.text}</span>
+                )}
               </span>
             ))}
           </p>
@@ -413,16 +468,11 @@ export function TailoredCanvas({
               key={sec.id}
               onMouseEnter={() => onHoverTargetId?.('skills')}
               onMouseLeave={() => onHoverTargetId?.(null)}
-              className={`relative overflow-hidden flex flex-col gap-2 rounded p-1.5 -m-1.5 transition-colors ${
+              className={`flex flex-col gap-2 rounded p-1.5 -m-1.5 transition-colors ${
                 hoveredTargetId === 'skills' ? 'bg-[#E8F3F0]/40 ring-1 ring-[#005C55]/25' : ''
               }`}
             >
-              <div
-                aria-hidden="true"
-                className="jd-scan-line is-looping opacity-45"
-                style={{ animationDuration: '3.6s' }}
-              />
-              <div className="relative z-10 flex items-center justify-between border-b border-[#BDC9C6] pb-0.5">
+              <div className="flex items-center justify-between border-b border-[#BDC9C6] pb-0.5">
                 <h3 className="text-[10.5px] font-bold uppercase tracking-wider text-[#181C1C]">
                   {sec.title}
                 </h3>
@@ -458,31 +508,94 @@ export function TailoredCanvas({
                   </span>
                 </div>
               )}
-              <div className="relative z-10 flex flex-wrap gap-1.5">
-                {allSkills.map((skill) => {
-                  const isHidden = hiddenLower.has(skill.trim().toLowerCase());
-                  return (
-                    <button
-                      key={`tc-skill-${skill}`}
-                      type="button"
-                      onClick={() => onToggleSkill?.(skill)}
-                      onMouseEnter={() => onHoverTargetId?.(`skill:${skill.trim().toLowerCase()}`)}
-                      onMouseLeave={() => onHoverTargetId?.('skills')}
-                      title={isHidden ? 'Click to restore on this resume' : 'Click to hide for this JD'}
-                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-all duration-150 ${
-                        isHidden
-                          ? 'bg-[#EBEFED] border-[#BDC9C6] text-[#6E7977] line-through opacity-70 hover:opacity-100'
-                          : hoveredTargetId === `skill:${skill.trim().toLowerCase()}`
-                            ? 'bg-[#CCFBF1] border-[#005C55] text-[#003733]'
-                            : 'bg-[#F7FAF8] border-[#BDC9C6] text-[#181C1C] hover:border-[#B45309] hover:bg-[#FEF3C7]/40'
-                      }`}
-                    >
-                      {skill}
-                      {isHidden ? ' ↺' : ''}
-                    </button>
-                  );
-                })}
-              </div>
+              {sec.groups.length > 1 ? (
+                <div className="relative z-10 flex flex-col gap-1.5">
+                  {sec.groups.map((g) => {
+                    const groupSkills = g.items.map((i) => i.name);
+                    return (
+                      <div key={g.key} className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10.5px] font-semibold text-[#181C1C] mr-0.5">
+                          {g.label}:
+                        </span>
+                        {groupSkills.map((skill) => {
+                          const isHidden = hiddenLower.has(skill.trim().toLowerCase());
+                          return (
+                            <button
+                              key={`tc-skill-${g.key}-${skill}`}
+                              type="button"
+                              onClick={() => onToggleSkill?.(skill)}
+                              onMouseEnter={() => onHoverTargetId?.(`skill:${skill.trim().toLowerCase()}`)}
+                              onMouseLeave={() => onHoverTargetId?.('skills')}
+                              title={isHidden ? 'Click to restore on this resume' : 'Click to hide for this JD'}
+                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-all duration-150 ${
+                                isHidden
+                                  ? 'bg-[#EBEFED] border-[#BDC9C6] text-[#6E7977] line-through opacity-70 hover:opacity-100'
+                                  : hoveredTargetId === `skill:${skill.trim().toLowerCase()}`
+                                    ? 'bg-[#CCFBF1] border-[#005C55] text-[#003733]'
+                                    : 'bg-[#F7FAF8] border-[#BDC9C6] text-[#181C1C] hover:border-[#B45309] hover:bg-[#FEF3C7]/40'
+                              }`}
+                            >
+                              {skill}
+                              {isHidden ? ' ↺' : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                  {hiddenSkills.filter(
+                    (hs) => !sec.groups.some((g) => g.items.some((i) => i.name.trim().toLowerCase() === hs.trim().toLowerCase()))
+                  ).length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="text-[10px] font-mono text-[#6E7977]">Hidden:</span>
+                      {hiddenSkills
+                        .filter(
+                          (hs) =>
+                            !sec.groups.some((g) =>
+                              g.items.some((i) => i.name.trim().toLowerCase() === hs.trim().toLowerCase())
+                            )
+                        )
+                        .map((skill) => (
+                          <button
+                            key={`tc-hidden-${skill}`}
+                            type="button"
+                            onClick={() => onToggleSkill?.(skill)}
+                            title="Click to restore on this resume"
+                            className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border bg-[#EBEFED] border-[#BDC9C6] text-[#6E7977] line-through opacity-75 hover:opacity-100"
+                          >
+                            {skill} ↺
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="relative z-10 flex flex-wrap gap-1.5">
+                  {allSkills.map((skill) => {
+                    const isHidden = hiddenLower.has(skill.trim().toLowerCase());
+                    return (
+                      <button
+                        key={`tc-skill-${skill}`}
+                        type="button"
+                        onClick={() => onToggleSkill?.(skill)}
+                        onMouseEnter={() => onHoverTargetId?.(`skill:${skill.trim().toLowerCase()}`)}
+                        onMouseLeave={() => onHoverTargetId?.('skills')}
+                        title={isHidden ? 'Click to restore on this resume' : 'Click to hide for this JD'}
+                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-all duration-150 ${
+                          isHidden
+                            ? 'bg-[#EBEFED] border-[#BDC9C6] text-[#6E7977] line-through opacity-70 hover:opacity-100'
+                            : hoveredTargetId === `skill:${skill.trim().toLowerCase()}`
+                              ? 'bg-[#CCFBF1] border-[#005C55] text-[#003733]'
+                              : 'bg-[#F7FAF8] border-[#BDC9C6] text-[#181C1C] hover:border-[#B45309] hover:bg-[#FEF3C7]/40'
+                        }`}
+                      >
+                        {skill}
+                        {isHidden ? ' ↺' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           );
         }
@@ -795,6 +908,21 @@ export function TailoredCanvas({
                   )}
                 </div>
               ))}
+            </section>
+          );
+        }
+
+        if (sec.kind === 'certifications' || sec.kind === 'achievements') {
+          return (
+            <section key={sec.id} className="flex flex-col gap-1.5">
+              <h3 className="text-[10.5px] font-bold uppercase tracking-wider text-[#181C1C] border-b border-[#BDC9C6] pb-0.5">
+                {sec.title}
+              </h3>
+              <ul className="list-disc pl-4 flex flex-col gap-1 text-[11.5px] text-[#181C1C]">
+                {sec.items.map((item) => (
+                  <li key={item.id}>{stripMarkdownBold(item.text)}</li>
+                ))}
+              </ul>
             </section>
           );
         }

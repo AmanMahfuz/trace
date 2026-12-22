@@ -2,7 +2,12 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { AppShell } from '@/components/AppShell';
-import { computeApplicationCoverage, type SavedDiffCoverageInput } from '@/lib/schemas';
+import {
+  computeApplicationCoverage,
+  extractMatchCoreRequirements,
+  type SavedDiffCoverageInput,
+} from '@/lib/schemas';
+import { isSoftSkillRequirement, matchAll as coreMatchAll } from '@trace/match-core';
 
 function formatShortDate(iso?: string | null): string {
   if (!iso) return 'Recent';
@@ -38,10 +43,10 @@ export default async function InterviewsPage() {
         .limit(20),
       supabase
         .from('resumes')
-        .select('id, title')
+        .select('id, title, is_default')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
-        .limit(5),
+        .limit(20),
       supabase
         .from('resume_diffs')
         .select(
@@ -56,6 +61,10 @@ export default async function InterviewsPage() {
 
   const apps = applications ?? [];
   const savedResumes = resumes ?? [];
+  const masterResume =
+    savedResumes.find((r) => r.is_default) ??
+    savedResumes.find((r) => !(r.title || '').includes('(Tailored)')) ??
+    savedResumes[0];
   const diffsByApp = new Map<string, SavedDiffCoverageInput[]>();
   for (const d of allDiffs ?? []) {
     const appId = (d as { application_id?: string | null }).application_id;
@@ -80,14 +89,58 @@ export default async function InterviewsPage() {
       true_gaps?: string[];
       missing_skills?: string[];
     };
-    const items = Array.isArray(gap.true_gaps)
+    const itemsFromGap = Array.isArray(gap.true_gaps)
       ? gap.true_gaps
       : Array.isArray(gap.missing_skills)
         ? gap.missing_skills
         : [];
+    const snapshot =
+      app.locked_resume_snapshot ??
+      (app.canonical_profile_id ? canonicalById.get(app.canonical_profile_id) : null) ??
+      {};
+    const items =
+      itemsFromGap.length > 0
+        ? itemsFromGap
+        : (() => {
+            const cov = computeApplicationCoverage({
+              snapshot,
+              gapAnalysis: app.gap_analysis_json as Record<string, unknown> | null,
+              parsedJd: app.parsed_jd_json as Record<string, unknown> | null,
+              suggestions: diffsByApp.get(app.id) ?? [],
+            });
+            const coreReqs = extractMatchCoreRequirements(
+              app.parsed_jd_json as Record<string, unknown> | null,
+              app.gap_analysis_json as Record<string, unknown> | null
+            );
+            const resumeLike = {
+              summary: cov.tailoredResume.summary || '',
+              skills: cov.tailoredResume.skills,
+              experience: cov.tailoredResume.experience.map((e) => ({
+                id: e.id,
+                role: e.role,
+                company: e.company,
+                dates: e.dates,
+                bullets: e.bullets,
+              })),
+              projects: cov.tailoredResume.projects.map((p) => ({
+                id: p.id,
+                name: p.name,
+                description: p.description,
+                tech: p.tech,
+                bullets: p.bullets,
+              })),
+            };
+            if (coreReqs.length === 0) return [];
+            const missingIds = new Set(
+              coreMatchAll(resumeLike, coreReqs)
+                .filter((e) => e.grade === 'missing')
+                .map((e) => e.requirementId)
+            );
+            return coreReqs.filter((r) => missingIds.has(r.id)).map((r) => r.name);
+          })();
     for (const item of items) {
       const clean = String(item).trim();
-      if (!clean) continue;
+      if (!clean || isSoftSkillRequirement(clean)) continue;
       topicCounts.set(clean, (topicCounts.get(clean) ?? 0) + 1);
     }
   }
@@ -98,8 +151,8 @@ export default async function InterviewsPage() {
   return (
     <AppShell
       active="arena"
-      activeResumeId={savedResumes[0]?.id}
-      activeResumeTitle={savedResumes[0]?.title}
+      activeResumeId={masterResume?.id}
+      activeResumeTitle={masterResume?.title}
       latestApplicationId={latestApp?.id}
       resumeCount={savedResumes.length}
       jobCount={apps.length}

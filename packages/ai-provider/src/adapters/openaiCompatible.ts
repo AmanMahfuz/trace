@@ -27,6 +27,13 @@ export function createOpenAICompatibleCaller(config: OpenAICompatibleAdapterConf
     };
     if (params.schema) {
       body.response_format = { type: 'json_object' };
+      const hasJsonWord = messages.some((m) => /\bjson\b/i.test(m.content));
+      if (!hasJsonWord) {
+        messages.unshift({
+          role: 'system',
+          content: 'Return only valid JSON matching the requested structure.',
+        });
+      }
     }
 
     const headers: Record<string, string> = {

@@ -293,8 +293,105 @@ describe('QA Audit Fixes', () => {
     });
 
     expect(doc.skills).toEqual(['PostgreSQL', 'Supabase (Auth, Row-Level Security)', 'REST APIs']);
-    expect(doc.skillGroups.databases).toEqual(['PostgreSQL', 'Supabase (Auth, Row-Level Security)']);
-    expect(doc.skillGroups.other).toEqual(['REST APIs']);
+    expect(doc.skillGroups.databases).toEqual([
+      'PostgreSQL',
+      'Supabase (Auth, Row-Level Security)',
+      'REST APIs',
+    ]);
+    expect(doc.skillGroups.other).toEqual([]);
+  });
+
+  it('promotes AI & Automation skills out of legacy Other and moves Vercel/Netlify to Cloud & Tools', () => {
+    const doc = normalizeResume({
+      skills: [
+        'TypeScript',
+        'JavaScript',
+        'Python',
+        'React',
+        'Next.js',
+        'Tailwind CSS',
+        'Node.js',
+        'PostgreSQL',
+        'Vercel',
+        'Supabase (Auth, Row-Level Security)',
+        'Vite',
+        'Git',
+        'GitHub',
+        'React Native',
+        'HTML5/CSS3',
+        'REST APIs',
+        'Gemini API',
+        'Ollama (qwen2.5:3b)',
+        'Headless Playwright',
+        'Prompt Engineering',
+        'LLM Evaluation',
+        'Google Antigravity',
+        'Cursor',
+        'Claude Code',
+        'Netlify',
+        'WordPress',
+        'Chrome Extensions',
+        'DDGS',
+      ],
+      skillGroups: {
+        databases: ['PostgreSQL', 'Vercel', 'Supabase (Auth, Row-Level Security)'],
+        other: [
+          'React Native',
+          'HTML5/CSS3',
+          'REST APIs',
+          'Gemini API',
+          'Ollama (qwen2.5:3b)',
+          'Headless Playwright',
+          'Prompt Engineering',
+          'LLM Evaluation',
+          'Google Antigravity',
+          'Cursor',
+          'Claude Code',
+          'Netlify',
+          'WordPress',
+          'Chrome Extensions',
+          'DDGS',
+        ],
+      },
+    });
+
+    expect(doc.skillGroups.databases).toEqual([
+      'PostgreSQL',
+      'Supabase (Auth, Row-Level Security)',
+      'REST APIs',
+    ]);
+    expect(doc.skillGroups.ai).toEqual([
+      'Gemini API',
+      'Ollama (qwen2.5:3b)',
+      'Prompt Engineering',
+      'LLM Evaluation',
+      'Google Antigravity',
+      'Cursor',
+      'Claude Code',
+      'DDGS',
+    ]);
+    expect(doc.skillGroups.tools).toEqual([
+      'Vercel',
+      'Git',
+      'GitHub',
+      'Headless Playwright',
+      'Netlify',
+    ]);
+    expect(doc.skillGroups.other).toEqual([]);
+  });
+
+  it('never leaks orphaned "written" or soft-skill fragments when extracting compound JD requirements', async () => {
+    const { extractMatchCoreRequirements } = await import('../../packages/shared/src/match-pipeline');
+    const reqs = extractMatchCoreRequirements({
+      required_skills: [
+        'TypeScript, React, and Next.js',
+        'Strong written and verbal communication',
+        'Cross-functional collaboration and problem-solving skills',
+        'written',
+        'Docker',
+      ],
+    });
+    expect(reqs.map((r) => r.name)).toEqual(['TypeScript', 'React', 'Next.js', 'Docker']);
   });
 
   it('prevents duplicate "project" word and routes Personal Project bullets to projects[], not experience[]', async () => {

@@ -11,27 +11,35 @@ import {
 
 function renderInlineWordDiff(segments: WordDiffSegment[]): ReactNode {
   return segments.map((seg, idx) => {
+    const prev = idx > 0 ? segments[idx - 1] : null;
+    const isPunct = /^[.,;:!?)\]]/.test(seg.text);
+    const needsSpace = Boolean(prev && !isPunct && !/[(\[]$/.test(prev.text));
     if (seg.kind === 'removed') {
       return (
-        <span
-          key={`wd-${idx}`}
-          className="line-through text-[#9F1239] bg-[#FFE4E6] px-1 rounded-sm mx-0.5"
-        >
-          {seg.text}
+        <span key={`wd-${idx}`}>
+          {needsSpace ? ' ' : null}
+          <span className="line-through text-[#9F1239] bg-[#FFE4E6] px-1 rounded-sm">
+            {seg.text}
+          </span>
         </span>
       );
     }
     if (seg.kind === 'added') {
       return (
-        <span
-          key={`wd-${idx}`}
-          className="text-[#065F46] bg-[#DCFCE7] px-1 rounded-sm font-semibold mx-0.5"
-        >
-          {seg.text}
+        <span key={`wd-${idx}`}>
+          {needsSpace ? ' ' : null}
+          <span className="text-[#065F46] bg-[#DCFCE7] px-1 rounded-sm font-semibold">
+            {seg.text}
+          </span>
         </span>
       );
     }
-    return <span key={`wd-${idx}`}> {seg.text} </span>;
+    return (
+      <span key={`wd-${idx}`}>
+        {needsSpace ? ' ' : null}
+        {seg.text}
+      </span>
+    );
   });
 }
 
@@ -65,7 +73,7 @@ export function renderRichTailoredText(
         className={
           seg.highlighted
             ? variant === 'diff'
-              ? 'font-semibold text-[#003733] bg-[#CCFBF1]/80 px-1 rounded'
+              ? 'font-semibold text-[#003733] bg-[#CCFBF1]/80 px-0.5 rounded'
               : 'font-semibold text-[#181C1C]'
             : undefined
         }
@@ -207,7 +215,13 @@ export function InteractiveA4Preview({
                   {infoParts.map((p, idx) => (
                     <span key={`info-${p.text}-${idx}`} className="inline-flex items-center gap-2">
                       {idx > 0 && <span aria-hidden="true" className="text-[#6E7977]">·</span>}
-                      <span>{p.text}</span>
+                      {p.href?.startsWith('mailto:') ? (
+                        <a href={p.href} className="text-[#005C55] hover:underline">
+                          {p.text}
+                        </a>
+                      ) : (
+                        <span>{p.text}</span>
+                      )}
                     </span>
                   ))}
                 </div>

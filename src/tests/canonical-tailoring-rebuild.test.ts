@@ -245,4 +245,35 @@ describe('Canonical Tailoring Rebuild Gate', () => {
     expect(supabaseEntries.length).toBe(1);
     expect(supabaseEntries[0]).toBe('Supabase (Auth, Row-Level Security)');
   });
+
+  it('applies accepted basics.title edits onto an empty headline (both "" and legacy "Add headline")', () => {
+    const emptyBase = normalizeResume({
+      ...AMAN_SNAPSHOT,
+      basics: { ...AMAN_SNAPSHOT.basics, title: '' },
+    });
+
+    const fromEmpty = applyAcceptedTailoring(emptyBase, [
+      {
+        id: 't-empty',
+        section_path: 'basics.title',
+        original_text: '',
+        proposed_text: 'Full-Stack & AI Developer',
+        approval_status: 'accepted',
+      },
+    ]);
+    expect(fromEmpty.applied).toContain('t-empty');
+    expect(fromEmpty.tailored.basics.title).toBe('Full-Stack & AI Developer');
+
+    const fromLegacy = applyAcceptedTailoring(emptyBase, [
+      {
+        id: 't-legacy',
+        section_path: 'basics.title',
+        original_text: 'Add headline',
+        proposed_text: 'Full-Stack & AI Developer',
+        approval_status: 'accepted',
+      },
+    ]);
+    expect(fromLegacy.applied).toContain('t-legacy');
+    expect(fromLegacy.tailored.basics.title).toBe('Full-Stack & AI Developer');
+  });
 });

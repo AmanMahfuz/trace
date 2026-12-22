@@ -358,7 +358,7 @@ export function NewJobForm({
             fact_check
           </span>
           <span>
-            {loading ? 'Analysing…' : error ? 'Retry analysis' : 'Analyse match'}
+            {loading ? 'Analysing…' : 'Analyse match'}
           </span>
         </button>
       </div>
@@ -396,18 +396,16 @@ export function NewJobForm({
         aria-labelledby="add-job-modal-title"
         className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#181C1C]/40 backdrop-blur-[2px] overflow-y-auto"
       >
-        <div className="w-full max-w-[680px] flex flex-col gap-3">
-          <div className="flex items-center justify-between px-1">
-            <div>
-              <h2 id="add-job-modal-title" className="font-display text-[22px] font-bold text-white">
-                Add a job
-              </h2>
-            </div>
+        <div className="w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-xl bg-white border border-[#BDC9C6] shadow-xl p-5 sm:p-6 flex flex-col gap-4">
+          <div className="flex items-center justify-between border-b border-[#EBEFED] pb-3">
+            <h2 id="add-job-modal-title" className="font-display text-[22px] font-bold text-[#181C1C]">
+              Add a job
+            </h2>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close modal"
-              className="w-8 h-8 rounded-lg bg-white/90 text-[#181C1C] flex items-center justify-center hover:bg-white transition-colors"
+              className="w-8 h-8 rounded-lg border border-[#BDC9C6] bg-white text-[#181C1C] flex items-center justify-center hover:bg-[#F1F4F3] transition-colors"
             >
               <span className="material-symbols-outlined text-[18px]">close</span>
             </button>

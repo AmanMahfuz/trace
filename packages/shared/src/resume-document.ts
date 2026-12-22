@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   normalizeSkillEntry,
   parseSkillInputText,
+  SKILL_CATEGORY_KEYS,
   type SkillCategoryKey,
 } from './skill-catalog';
 
@@ -36,6 +37,7 @@ export const SkillGroupsSchema = z.object({
   languages: z.array(z.string()).default([]),
   frameworks: z.array(z.string()).default([]),
   databases: z.array(z.string()).default([]),
+  ai: z.array(z.string()).default([]),
   tools: z.array(z.string()).default([]),
   other: z.array(z.string()).default([]),
 });
@@ -114,6 +116,7 @@ export const ResumeDocumentSchema = z.object({
     languages: [],
     frameworks: [],
     databases: [],
+    ai: [],
     tools: [],
     other: [],
   }),
@@ -359,35 +362,45 @@ export function categorizeSkills(
     languages: [],
     frameworks: [],
     databases: [],
+    ai: [],
     tools: [],
     other: [],
   };
   const assigned = new Set<string>();
-  const allowedSet = new Set(skills.map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const existingCatByLower = new Map<string, SkillCategoryKey>();
 
   if (existingGroups) {
-    (['languages', 'frameworks', 'databases', 'tools', 'other'] as SkillCategoryKey[]).forEach(
-      (cat) => {
-        for (const item of existingGroups[cat] ?? []) {
-          const clean = item.trim();
-          if (!clean) continue;
-          const key = clean.toLowerCase();
-          if (allowedSet.has(key) && !assigned.has(key)) {
-            groups[cat].push(clean);
-            assigned.add(key);
-          }
+    SKILL_CATEGORY_KEYS.forEach((cat) => {
+      for (const item of existingGroups[cat] ?? []) {
+        const clean = item.trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (!existingCatByLower.has(key)) {
+          existingCatByLower.set(key, cat);
         }
       }
-    );
+    });
   }
 
+  // Iterate in `skills` order so `reorder_skills` reorders items inside every category too
   for (const raw of skills) {
     const clean = raw.trim();
     if (!clean) continue;
     const key = clean.toLowerCase();
     if (assigned.has(key)) continue;
-    const { category } = normalizeSkillEntry(clean);
-    groups[category].push(clean);
+    const catalogCat = normalizeSkillEntry(clean).category;
+    const prevCat = existingCatByLower.get(key);
+    let targetCat: SkillCategoryKey;
+    if (!prevCat || prevCat === 'other') {
+      targetCat = catalogCat;
+    } else if (prevCat === 'databases' && (catalogCat === 'tools' || catalogCat === 'ai')) {
+      targetCat = catalogCat;
+    } else if (catalogCat === 'ai' && prevCat !== 'ai') {
+      targetCat = 'ai';
+    } else {
+      targetCat = prevCat;
+    }
+    groups[targetCat].push(clean);
     assigned.add(key);
   }
 
@@ -682,6 +695,7 @@ export function normalizeResume(input: unknown): ResumeDocument {
     ...toSkillArray(rawSkillGroups.languages),
     ...toSkillArray(rawSkillGroups.frameworks),
     ...toSkillArray(rawSkillGroups.databases),
+    ...toSkillArray(rawSkillGroups.ai),
     ...toSkillArray(rawSkillGroups.tools),
     ...toSkillArray(rawSkillGroups.other),
   ];
@@ -724,6 +738,7 @@ export function normalizeResume(input: unknown): ResumeDocument {
     languages: toSkillArray(rawSkillGroups.languages),
     frameworks: toSkillArray(rawSkillGroups.frameworks),
     databases: toSkillArray(rawSkillGroups.databases),
+    ai: toSkillArray(rawSkillGroups.ai),
     tools: toSkillArray(rawSkillGroups.tools),
     other: toSkillArray(rawSkillGroups.other),
   });

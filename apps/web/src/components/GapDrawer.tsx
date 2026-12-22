@@ -2,7 +2,9 @@
 
 import { useMemo, useState } from 'react';
 import {
+  bulletMentionsSkill,
   gapBulletOptions,
+  isSoftSkillRequirement,
   suggestPlacements,
   USE_KINDS,
   type GapGroup,
@@ -64,12 +66,14 @@ export function GapDrawer({
   const [detail, setDetail] = useState('');
   const [bulletDraft, setBulletDraft] = useState('');
 
-  // Top 3 groups with at least one unanswered skill
+  // Top 3 groups with at least one unanswered technical/hard-skill gap
   const visibleGroups = useMemo(() => {
     return groups
       .map((g) => ({
         ...g,
-        unanswered: g.requirements.filter((r) => !decisions[r.name]),
+        unanswered: g.requirements.filter(
+          (r) => !decisions[r.name] && !isSoftSkillRequirement(r.name)
+        ),
       }))
       .filter((g) => g.unanswered.length > 0)
       .slice(0, 3);
@@ -79,7 +83,7 @@ export function GapDrawer({
     const names = new Set<string>();
     for (const g of groups) {
       for (const r of g.requirements) {
-        if (!decisions[r.name]) names.add(r.name);
+        if (!decisions[r.name] && !isSoftSkillRequirement(r.name)) names.add(r.name);
       }
     }
     return [...names];
@@ -121,8 +125,8 @@ export function GapDrawer({
   }, [activeUsedSkill, resume, allItems]);
 
   const activePlacement = useMemo(() => {
-    if (placements.length === 0) return null;
-    return placements.find((p) => p.itemId === selectedPlacementId) ?? placements[0];
+    if (!selectedPlacementId) return null;
+    return placements.find((p) => p.itemId === selectedPlacementId) ?? null;
   }, [placements, selectedPlacementId]);
 
   const isCourseSelected = activePlacement?.itemId === COURSE_OPTION_ID;
@@ -155,10 +159,16 @@ export function GapDrawer({
     setBulletDraft('');
   };
 
+  const candidateBulletText = (bulletDraft.trim() || starterBullets[0] || '').trim();
+  const bulletHasSkill =
+    !activeUsedSkill || !candidateBulletText
+      ? true
+      : bulletMentionsSkill(candidateBulletText, activeUsedSkill);
+
   const handleAccept = async () => {
     if (!activeUsedSkill || !activePlacement || isCourseSelected) return;
-    const text = (bulletDraft.trim() || starterBullets[0] || '').trim();
-    if (!text) return;
+    const text = candidateBulletText;
+    if (!text || !bulletMentionsSkill(text, activeUsedSkill)) return;
     const ok = await onAcceptBullet({
       skill: activeUsedSkill,
       placement: activePlacement,
@@ -341,7 +351,7 @@ export function GapDrawer({
           )}
 
           {/* Expanded One-Tap "Used it" Flow */}
-          {activeUsedSkill && activePlacement && (
+          {activeUsedSkill && (
             <div className="rounded-lg border border-[#005C55] bg-[#F7FAF8] p-3.5 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12.5px] font-semibold text-[#003733]">
@@ -368,13 +378,14 @@ export function GapDrawer({
                   <select
                     id="gap-drawer-placement"
                     name="gapDrawerPlacement"
-                    value={activePlacement.itemId}
+                    value={selectedPlacementId}
                     onChange={(e) => {
                       setSelectedPlacementId(e.target.value);
                       setBulletDraft('');
                     }}
                     className="rounded-md border border-[#BDC9C6] bg-white px-2.5 py-1.5 text-[12px] text-[#181C1C] focus:outline-none focus:ring-2 focus:ring-[#005C55]/25"
                   >
+                    <option value="">Select job or project...</option>
                     {placements.map((p) => (
                       <option key={p.itemId} value={p.itemId}>
                         {p.name}
@@ -382,10 +393,14 @@ export function GapDrawer({
                       </option>
                     ))}
                   </select>
-                  <span className="text-[10.5px] text-[#6E7977]">{activePlacement.reason}</span>
+                  <span className="text-[10.5px] text-[#6E7977]">
+                    {activePlacement
+                      ? activePlacement.reason
+                      : 'Choose the exact job, project, or Course/tutorial.'}
+                  </span>
                 </div>
 
-                {!isCourseSelected && (
+                {activePlacement && !isCourseSelected && (
                   <div className="flex flex-col gap-1">
                     <label
                       htmlFor="gap-drawer-detail"
@@ -409,7 +424,7 @@ export function GapDrawer({
                 )}
               </div>
 
-              {isCourseSelected ? (
+              {!activePlacement ? null : isCourseSelected ? (
                 <div className="rounded-md bg-white border border-[#BDC9C6] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11.5px] text-[#3E4947]">
                     Courses and tutorials are saved to your <strong>Learn next</strong> list and are
@@ -505,21 +520,29 @@ export function GapDrawer({
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] text-[#6E7977]">
-                      Confirmed for <strong>{activePlacement.name}</strong> only.
-                    </span>
-                    <button
-                      type="button"
-                      disabled={
-                        savingSkill === activeUsedSkill ||
-                        !(bulletDraft.trim() || starterBullets[0]?.trim())
-                      }
-                      onClick={() => void handleAccept()}
-                      className="px-3.5 py-1.5 rounded-md bg-[#005C55] text-white hover:bg-[#0F766E] text-[12px] font-medium disabled:opacity-40"
-                    >
-                      {savingSkill === activeUsedSkill ? 'Saving…' : 'Accept bullet'}
-                    </button>
+                  <div className="flex flex-col gap-1.5">
+                    {!bulletHasSkill && activeUsedSkill && (
+                      <p className="text-[11px] text-[#9F1239] bg-[#FFE4E6]/60 border border-[#E11D48]/30 rounded px-2.5 py-1">
+                        This bullet must actually mention <strong>{activeUsedSkill}</strong> before you can accept it.
+                      </p>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] text-[#6E7977]">
+                        Confirmed for <strong>{activePlacement.name}</strong> only.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={
+                          savingSkill === activeUsedSkill ||
+                          !candidateBulletText ||
+                          !bulletHasSkill
+                        }
+                        onClick={() => void handleAccept()}
+                        className="px-3.5 py-1.5 rounded-md bg-[#005C55] text-white hover:bg-[#0F766E] text-[12px] font-medium disabled:opacity-40"
+                      >
+                        {savingSkill === activeUsedSkill ? 'Saving…' : 'Accept bullet'}
+                      </button>
+                    </div>
                   </div>
                 </>
               )}

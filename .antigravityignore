@@ -1,0 +1,66 @@
+# Dependencies & Package Managers
+node_modules/
+.pnp/
+.pnp.js
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+bun.lockb
+
+# Next.js, React & Build Outputs
+.next/
+out/
+dist/
+build/
+.turbo/
+.vercel/
+coverage/
+*.tsbuildinfo
+
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Databases, Vector Stores & Large Data
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.csv
+*.parquet
+chroma_db/
+vector_store/
+data/raw/
+
+# Media, Fonts & Static Assets
+public/images/
+public/videos/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.ico
+*.mp4
+*.mov
+*.pdf
+*.woff
+*.woff2
+*.ttf
+
+# Environment, Logs & System Files
+.env
+.env.*
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.git/

@@ -4,7 +4,7 @@ import path from 'path';
 export default defineConfig({
   test: {
     environment: 'node',
-    exclude: ['tests/**', 'node_modules/**', 'packages/match-core/test/**'],
+    exclude: ['tests/**', 'node_modules/**', 'packages/match-core/test/**', 'match-core*/**'],
   },
   resolve: {
     alias: {

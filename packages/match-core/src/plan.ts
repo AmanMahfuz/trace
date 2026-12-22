@@ -1,6 +1,7 @@
 import { dictionaryTermsIn, findGroup } from './aliases.ts';
 import { applySuggestions } from './apply.ts';
 import { hash, indexResume } from './core.ts';
+import { isSoftSkillRequirement } from './gaps.ts';
 import { checkSuggestionFacts } from './guard.ts';
 import { makeChecker, matchAll, matchRequirement } from './match.ts';
 import { CREDIT, scoreEvidence, summarizeChange, weightOf } from './score.ts';
@@ -114,7 +115,16 @@ export function planTailoring(
 
     const target = [...item.bullets].sort((a, b) => (bulletScore.get(b.id) ?? 0) - (bulletScore.get(a.id) ?? 0))[0]!;
     if (usedBullets.has(target.id)) continue;
-    const terms = wanted.filter((t) => !dictionaryTermsIn(target.text).includes(t)).slice(0, 2);
+    const bulletLower = target.text.toLowerCase();
+    const bulletDict = new Set(dictionaryTermsIn(target.text).map((x) => x.toLowerCase()));
+    const terms = wanted
+      .filter((t) => {
+        const tl = t.toLowerCase();
+        if (bulletDict.has(tl)) return false;
+        const escaped = tl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return !new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i').test(bulletLower);
+      })
+      .slice(0, 2);
     if (terms.length === 0) continue;
 
     const afterText = `${target.text.replace(/[.\s]+$/, '')}, using ${terms.join(' and ')}.`;
@@ -304,7 +314,7 @@ export function describeFit(resume: ResumeLike, requirements: Requirement[]): Fi
     if (r.level === 'must') {
       mustTotal += weightOf(r);
       mustEarned += weightOf(r) * credit;
-      if (credit === 0) missingMustHaves.push(r.name);
+      if (credit === 0 && !isSoftSkillRequirement(r.name)) missingMustHaves.push(r.name);
     }
     if (e && (e.grade === 'proven' || e.grade === 'mentioned')) strengths.push(r.name);
   }

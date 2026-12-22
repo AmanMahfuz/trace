@@ -16,7 +16,8 @@ export type TruthCode =
   | 'listed_only_skills'
   | 'unsupported_keyword'
   | 'title_claim'
-  | 'title_stuffing';
+  | 'title_stuffing'
+  | 'excessive_bullets';
 
 export interface TruthFlag {
   code: TruthCode;
@@ -37,6 +38,8 @@ export interface TruthOptions {
   now?: Date;
   /** more skills than this looks padded (default 25) */
   maxSkills?: number;
+  /** more bullets than this under one role dilutes impact (default 7) */
+  maxBulletsPerRole?: number;
 }
 
 // ---------- dates ----------
@@ -124,15 +127,26 @@ export function termsProvenInItem(resume: ResumeLike, itemId: string): string[] 
 export function checkResumeTruth(resume: ResumeLike, options: TruthOptions = {}): TruthFlag[] {
   const now = options.now ?? new Date();
   const maxSkills = options.maxSkills ?? 25;
+  const maxBulletsPerRole = options.maxBulletsPerRole ?? 7;
   const flags: TruthFlag[] = [];
   const core = indexResume(resume);
   const nowIdx = monthIndex(now.getUTCFullYear(), now.getUTCMonth());
 
-  // dates and overlaps between roles
+  // dates, overlaps, and bullet volume between roles
   const ranges: { label: string; range: MonthRange; flexible: boolean }[] = [];
   for (const item of core.experience) {
     const e = resume.experience[item.ref]!;
     const label = `Experience: ${[e.role, e.company].filter(Boolean).join(', ') || 'role'}`;
+    if (item.bullets.length > maxBulletsPerRole) {
+      flags.push({
+        code: 'excessive_bullets',
+        severity: 'warning',
+        where: label,
+        itemId: item.id,
+        message: `This role has ${item.bullets.length} bullets. More than ${maxBulletsPerRole} bullets under one role can dilute your strongest impact.`,
+        question: 'Which 4–6 bullets matter most for this job?',
+      });
+    }
     const range = parseRange(e.dates, now);
     if (!range) continue;
     if (range.end < range.start) {
@@ -379,4 +393,123 @@ export function checkTitleTruth(
     });
   }
   return flags;
+}
+
+export type HeadlineTier = 'safe' | 'bridge' | 'blocked';
+
+export interface HeadlineEvaluation {
+  tier: HeadlineTier;
+  missingDomains: string[];
+  warnings: string[];
+  suggestedBridge: string;
+}
+
+const PROTECTED_HEADLINE_DOMAINS: Array<{
+  keyword: string;
+  label: string;
+  proofPattern: RegExp;
+}> = [
+  {
+    keyword: 'cybersecurity',
+    label: 'cybersecurity',
+    proofPattern: /\b(wireshark|nmap|burp\s+suite|splunk|wazuh|owasp|siem|penetration\s+testing|vulnerability\s+management)\b/i,
+  },
+  {
+    keyword: 'security analyst',
+    label: 'security analyst',
+    proofPattern: /\b(wireshark|nmap|burp\s+suite|splunk|wazuh|owasp|siem|incident\s+response|soc\b)\b/i,
+  },
+  {
+    keyword: 'devops',
+    label: 'devops',
+    proofPattern: /\b(docker|kubernetes|k8s|ci\/cd|jenkins|github\s+actions|terraform|ansible)\b/i,
+  },
+  {
+    keyword: 'sre',
+    label: 'SRE',
+    proofPattern: /\b(kubernetes|k8s|prometheus|grafana|incident\s+response|on-call|slo\b|sli\b)\b/i,
+  },
+  {
+    keyword: 'cloud',
+    label: 'cloud',
+    proofPattern: /\b(aws|ec2|s3|iam|google\s+cloud|gcp|azure|docker|kubernetes|k8s|terraform)\b/i,
+  },
+  {
+    keyword: 'mlops',
+    label: 'MLOps',
+    proofPattern: /\b(mlflow|kubeflow|sagemaker|model\s+serving|docker|kubernetes)\b/i,
+  },
+];
+
+const SENIOR_WORDS = ['senior', 'lead', 'staff', 'principal', 'architect'];
+
+/**
+ * Deterministic, score-independent headline gate.
+ * Whether a headline is honest depends ONLY on proven bullet evidence — never on JD match score.
+ * Bridge headlines stay role-only (never stuffed with tool lists).
+ */
+export function suggestBridgeHeadline(
+  originalTitle: string | undefined,
+  resume: ResumeLike,
+): string {
+  const base = originalTitle?.trim() || 'Software Developer';
+  const bulletText = [
+    ...resume.experience.flatMap((e) => e.bullets),
+    ...resume.projects.flatMap((p) => p.bullets),
+  ].join(' \n ');
+
+  const hasBackend = /\b(api|apis|rest|backend|postgresql|mysql|mongodb|database|supabase|server|node\.?js|python)\b/i.test(bulletText);
+  const hasFrontend = /\b(react|next\.?js|ui|interface|front[- ]?end|responsive|tailwind|css)\b/i.test(bulletText);
+  const hasAi = /\b(llm|gemini|ollama|ai[- ]powered|ai[- ]first|prompt|rag|evaluation)\b/i.test(bulletText);
+
+  if (hasFrontend && hasBackend && hasAi) return 'Full-Stack & AI Developer';
+  if (hasFrontend && hasBackend) return 'Full-Stack & Backend Developer';
+  if (hasBackend) return 'Backend Software Developer';
+  if (hasFrontend) return 'Frontend Software Developer';
+  return base;
+}
+
+export function evaluateHeadline(
+  proposedTitle: string,
+  resume: ResumeLike,
+  originalTitle?: string,
+): HeadlineEvaluation {
+  const bulletText = [
+    ...resume.experience.flatMap((e) => e.bullets),
+    ...resume.projects.flatMap((p) => p.bullets),
+  ].join(' \n ');
+  const lower = proposedTitle.toLowerCase();
+
+  const missingDomains = PROTECTED_HEADLINE_DOMAINS
+    .filter((rule) => lower.includes(rule.keyword))
+    .filter((rule) => !rule.proofPattern.test(bulletText))
+    .map((rule) => rule.label);
+
+  const warnings: string[] = [];
+  const knownSenior = new Set([
+    ...tokens(originalTitle ?? ''),
+    ...resume.experience.flatMap((e) => tokens(e.role ?? '')),
+  ]);
+  const addedSenior = tokens(proposedTitle).filter(
+    (w) => SENIOR_WORDS.includes(w) && !knownSenior.has(w),
+  );
+  if (addedSenior.length > 0) {
+    warnings.push(`Headline adds seniority word "${addedSenior[0]}" not shown in your previous roles.`);
+  }
+
+  const toolCount = dictionaryTermsIn(proposedTitle).length;
+  if (toolCount >= 2 || /[·|]\s*[A-Za-z+#.]+\s*,/.test(proposedTitle)) {
+    warnings.push('Headline lists tools — keep tools in Skills, not in your headline.');
+  }
+
+  const suggestedBridge = suggestBridgeHeadline(originalTitle, resume);
+
+  if (missingDomains.length > 0) {
+    return { tier: 'blocked', missingDomains, warnings, suggestedBridge };
+  }
+  const sameAsOriginal = tokens(originalTitle ?? '').join(' ') === tokens(proposedTitle).join(' ');
+  if (sameAsOriginal || warnings.length === 0) {
+    return { tier: 'safe', missingDomains: [], warnings, suggestedBridge };
+  }
+  return { tier: 'bridge', missingDomains: [], warnings, suggestedBridge };
 }

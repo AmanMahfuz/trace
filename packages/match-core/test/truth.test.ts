@@ -171,3 +171,43 @@ test('numbers written as words and numbers in the summary are flagged to defend'
   r.summary = 'Full-Stack Developer using React.';
   assert.ok(!checkResumeTruth(r, { now: NOW }).some((x) => x.where === 'Summary' && x.code === 'metric_to_defend'));
 });
+
+import { evaluateHeadline, suggestBridgeHeadline } from '../src/index.ts';
+
+test('evaluateHeadline is score-independent and blocks unproven domains', () => {
+  const r = base();
+  const blockedSec = evaluateHeadline('Junior Cybersecurity Analyst', r, 'Full-Stack Developer');
+  assert.equal(blockedSec.tier, 'blocked');
+  assert.ok(blockedSec.missingDomains.includes('cybersecurity'));
+
+  const blockedCloud = evaluateHeadline('Junior Cloud & Backend Engineer', r, 'Full-Stack Developer');
+  assert.equal(blockedCloud.tier, 'blocked');
+  assert.ok(blockedCloud.missingDomains.includes('cloud'));
+
+  // Bridge headline never stuffs tool lists
+  const bridge = suggestBridgeHeadline('Full-Stack Developer', r);
+  assert.doesNotMatch(bridge, /PostgreSQL|Python|Docker|\(|\)/i);
+
+  // Seniority upgrade warns (bridge) instead of silently passing as safe
+  const senior = evaluateHeadline('Senior Full-Stack Developer', r, 'Full-Stack Developer');
+  assert.equal(senior.tier, 'bridge');
+  assert.ok(senior.warnings.some((w) => /senior/i.test(w)));
+
+  // Seniority downgrade is always safe when domain is proven
+  const junior = evaluateHeadline('Junior Full-Stack Developer', r, 'Full-Stack Developer');
+  assert.equal(junior.tier, 'safe');
+});
+
+test('excessive_bullets warns when a role has more than 7 bullets', () => {
+  const crowded = base();
+  crowded.experience[0]!.bullets = Array.from({ length: 8 }, (_, i) => `Shipped feature ${i + 1} with React.`);
+  const crowdedFlags = checkResumeTruth(crowded, { now: NOW });
+  const volFlag = crowdedFlags.find((f) => f.code === 'excessive_bullets');
+  assert.ok(volFlag);
+  assert.equal(volFlag!.severity, 'warning');
+  assert.match(volFlag!.message, /8 bullets/);
+
+  const normal = base();
+  normal.experience[0]!.bullets = ['Built app with React.', 'Tested API.', 'Deployed to Vercel.'];
+  assert.ok(!checkResumeTruth(normal, { now: NOW }).some((f) => f.code === 'excessive_bullets'));
+});

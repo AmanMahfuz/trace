@@ -16,10 +16,10 @@ export default async function SettingsPage() {
   const [{ data: resumes }, { data: applications }] = await Promise.all([
     supabase
       .from('resumes')
-      .select('id, title')
+      .select('id, title, is_default')
       .eq('user_id', user.id)
       .order('created_at', { ascending: false })
-      .limit(5),
+      .limit(20),
     supabase
       .from('applications')
       .select('id')
@@ -29,6 +29,10 @@ export default async function SettingsPage() {
   ]);
 
   const savedResumes = resumes ?? [];
+  const masterResume =
+    savedResumes.find((r) => r.is_default) ??
+    savedResumes.find((r) => !(r.title || '').includes('(Tailored)')) ??
+    savedResumes[0];
   const apps = applications ?? [];
   const fullName =
     (user.user_metadata?.full_name as string | undefined) ||
@@ -38,8 +42,8 @@ export default async function SettingsPage() {
   return (
     <AppShell
       active="settings"
-      activeResumeId={savedResumes[0]?.id}
-      activeResumeTitle={savedResumes[0]?.title}
+      activeResumeId={masterResume?.id}
+      activeResumeTitle={masterResume?.title}
       latestApplicationId={apps[0]?.id}
       resumeCount={savedResumes.length}
       jobCount={apps.length}

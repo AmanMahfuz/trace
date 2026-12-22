@@ -119,3 +119,76 @@ test('one paragraph: only claims whose quote is in the text and mentions a real 
   assert.deepEqual(out.valid.map((c) => c.skill), ['Docker', 'AWS']);
   assert.deepEqual(out.rejected.map((r) => r.reason), ['quote_not_in_text', 'not_a_gap', 'quote_does_not_mention_skill']);
 });
+
+import { bulletMentionsSkill } from '../src/index.ts';
+
+test('a gap bullet must mention the skill it claims, and a bold-only change is a no-op', () => {
+  for (const o of gapBulletOptions({ skill: 'Docker', itemName: 'Trace', itemKind: 'project', use: 'deployed' })) {
+    assert.ok(bulletMentionsSkill(o, 'Docker'));
+  }
+  assert.equal(bulletMentionsSkill('Deployed the Trace project.', 'Docker'), false);
+  assert.equal(bulletMentionsSkill('Used Docker Compose daily.', 'Docker'), true);
+  const g = checkSuggestionFacts({ before: 'Built an app with React.', after: 'Built an app with  **React**.' });
+  assert.ok(g.reasons.includes('no_change'));
+});
+
+import { learningPlan, oneTapConfirmations, matchAll } from '../src/index.ts';
+
+test('listed-only skills become one-tap questions with the best guess filled in', () => {
+  const r = resume();
+  r.skills.push('Git', 'GitHub');
+  const reqs: Requirement[] = [gap('Git'), gap('GitHub'), gap('Docker')];
+  const ev = matchAll(r, reqs);
+  const grade = (id: string) => ev.find((e) => e.requirementId === id)!.grade;
+  const c = oneTapConfirmations(r, reqs, grade);
+  assert.deepEqual(c.map((x) => x.skill).sort(), ['Git', 'GitHub']); // Docker is a real gap, not asked here
+  for (const x of c) {
+    assert.match(x.question, new RegExp(`Did you use ${x.skill} in`));
+    assert.ok(bulletMentionsSkill(x.proposedBullet, x.skill));
+    assert.doesNotMatch(x.proposedBullet, /\d/);
+  }
+  assert.equal(oneTapConfirmations(r, reqs, grade, ['Git']).length, 1); // remembered answers are skipped
+});
+
+test('real gaps get a learning plan on the user own project, never an invented experience', () => {
+  const plan = learningPlan(resume(), [gap('Docker'), gap('AWS'), gap('CI/CD'), gap('Linux'), gap('Wireshark, Nmap, or Burp Suite')]);
+  const cloud = plan.find((p) => p.family === 'Cloud and containers')!;
+  assert.match(cloud.project, /Smart Floor Inventory/);
+  assert.deepEqual(cloud.skills.sort(), ['AWS', 'Docker']);
+  assert.ok(plan.every((p) => p.steps.length >= 2 && p.hours > 0));
+  assert.ok(plan.some((p) => p.family === 'CI/CD and automation'));
+});
+
+import { describeFit, isSoftSkillRequirement } from '../src/index.ts';
+
+test('soft skills are excluded from gap groups and describeFit gap prompts while technical phrases remain', () => {
+  assert.equal(isSoftSkillRequirement('communication'), true);
+  assert.equal(isSoftSkillRequirement('Strong written and verbal communication'), true);
+  assert.equal(isSoftSkillRequirement('written'), true);
+  assert.equal(isSoftSkillRequirement('cross-functional collaboration'), true);
+  assert.equal(isSoftSkillRequirement('Cross-functional collaboration and problem-solving skills'), true);
+  assert.equal(isSoftSkillRequirement('agile team collaboration'), true);
+  assert.equal(isSoftSkillRequirement('storytelling with data'), true);
+  assert.equal(isSoftSkillRequirement('HTTP communication'), false);
+  assert.equal(isSoftSkillRequirement('RAG pipelines'), false);
+
+  const groups = groupGaps([
+    gap('Docker'),
+    gap('communication'),
+    gap('cross-functional collaboration'),
+    gap('RAG pipelines'),
+  ]);
+  const allGroupedNames = groups.flatMap((g) => g.requirements.map((r) => r.name));
+  assert.deepEqual(allGroupedNames.sort(), ['Docker', 'RAG pipelines']);
+
+  const fit = describeFit(resume(), [
+    gap('React'),
+    gap('communication'),
+    gap('cross-functional collaboration'),
+    gap('Docker'),
+  ]);
+  assert.ok(!fit.missingMustHaves.includes('communication'));
+  assert.ok(!fit.missingMustHaves.includes('cross-functional collaboration'));
+  assert.ok(fit.missingMustHaves.includes('Docker'));
+  assert.ok(fit.advice.every((a) => !/communication|collaboration/i.test(a)));
+});

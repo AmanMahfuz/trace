@@ -43,7 +43,8 @@ export default async function JobsPage() {
         .select(
           'id, application_id, section_path, original_text, proposed_text, reasoning, approval_status, hallucination_flag'
         )
-        .eq('user_id', user.id),
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: true }),
     ]);
 
   const apps = applications ?? [];
@@ -103,8 +104,8 @@ export default async function JobsPage() {
   return (
     <AppShell
       active="new"
-      activeResumeId={savedResumes[0]?.id}
-      activeResumeTitle={savedResumes[0]?.title}
+      activeResumeId={masterResume?.id}
+      activeResumeTitle={masterResume?.title}
       latestApplicationId={apps[0]?.id}
       resumeCount={savedResumes.length}
       jobCount={apps.length}

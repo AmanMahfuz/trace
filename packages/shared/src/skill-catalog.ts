@@ -1,10 +1,20 @@
-export type SkillCategoryKey = 'languages' | 'frameworks' | 'databases' | 'tools' | 'other';
+export const SKILL_CATEGORY_KEYS = [
+  'languages',
+  'frameworks',
+  'databases',
+  'ai',
+  'tools',
+  'other',
+] as const;
+
+export type SkillCategoryKey = (typeof SKILL_CATEGORY_KEYS)[number];
 
 export const SKILL_CATEGORY_LABELS: Record<SkillCategoryKey, string> = {
   languages: 'Languages',
-  frameworks: 'Frameworks and libraries',
-  databases: 'Databases and cloud',
-  tools: 'Tools',
+  frameworks: 'Frameworks & Mobile',
+  databases: 'Backend & Databases',
+  ai: 'AI & Automation',
+  tools: 'Cloud & Tools',
   other: 'Other',
 };
 
@@ -85,25 +95,50 @@ const SKILL_CATEGORY_MAP: Record<string, SkillCategoryKey> = {
   Rust: 'languages',
   SQL: 'languages',
   HTML: 'languages',
+  HTML5: 'languages',
   CSS: 'languages',
+  CSS3: 'languages',
+  'HTML5/CSS3': 'languages',
+  'HTML/CSS': 'languages',
   Bash: 'languages',
-  // Frameworks & libraries
+  Shell: 'languages',
+  PHP: 'languages',
+  Ruby: 'languages',
+  Kotlin: 'languages',
+  Swift: 'languages',
+  Dart: 'languages',
+  R: 'languages',
+  Scala: 'languages',
+  // Frameworks & Mobile
   React: 'frameworks',
   'Next.js': 'frameworks',
+  'React Native': 'frameworks',
+  Expo: 'frameworks',
+  Flutter: 'frameworks',
   'Node.js': 'frameworks',
   Express: 'frameworks',
+  NestJS: 'frameworks',
   FastAPI: 'frameworks',
   Django: 'frameworks',
   Flask: 'frameworks',
   'Spring Boot': 'frameworks',
+  '.NET': 'frameworks',
+  'ASP.NET': 'frameworks',
   Angular: 'frameworks',
   Vue: 'frameworks',
+  Svelte: 'frameworks',
   'Tailwind CSS': 'frameworks',
+  Bootstrap: 'frameworks',
+  'Material UI': 'frameworks',
   Redux: 'frameworks',
-  GraphQL: 'frameworks',
-  Prisma: 'frameworks',
-  'Drizzle ORM': 'frameworks',
-  // Databases & cloud
+  Zustand: 'frameworks',
+  'Framer Motion': 'frameworks',
+  Vite: 'frameworks',
+  WordPress: 'frameworks',
+  'Chrome Extensions': 'frameworks',
+  Webflow: 'frameworks',
+  Framer: 'frameworks',
+  // Backend & Databases
   PostgreSQL: 'databases',
   MongoDB: 'databases',
   MySQL: 'databases',
@@ -111,26 +146,91 @@ const SKILL_CATEGORY_MAP: Record<string, SkillCategoryKey> = {
   Redis: 'databases',
   Supabase: 'databases',
   Firebase: 'databases',
-  AWS: 'databases',
-  GCP: 'databases',
-  Azure: 'databases',
-  Vercel: 'databases',
-  Cloudflare: 'databases',
-  // Tools
+  'REST APIs': 'databases',
+  'REST API': 'databases',
+  GraphQL: 'databases',
+  gRPC: 'databases',
+  WebSockets: 'databases',
+  Prisma: 'databases',
+  'Drizzle ORM': 'databases',
+  Snowflake: 'databases',
+  BigQuery: 'databases',
+  DynamoDB: 'databases',
+  Elasticsearch: 'databases',
+  // AI & Automation
+  'Gemini API': 'ai',
+  'OpenAI API': 'ai',
+  'Anthropic API': 'ai',
+  'Claude API': 'ai',
+  Ollama: 'ai',
+  'Prompt Engineering': 'ai',
+  'LLM Evaluation': 'ai',
+  LLM: 'ai',
+  LLMs: 'ai',
+  RAG: 'ai',
+  'RAG Pipelines': 'ai',
+  LangChain: 'ai',
+  LlamaIndex: 'ai',
+  'Vector Databases': 'ai',
+  Pinecone: 'ai',
+  ChromaDB: 'ai',
+  pgvector: 'ai',
+  Embeddings: 'ai',
+  'Machine Learning': 'ai',
+  'Deep Learning': 'ai',
+  PyTorch: 'ai',
+  TensorFlow: 'ai',
+  'Scikit-learn': 'ai',
+  Pandas: 'ai',
+  NumPy: 'ai',
+  'Hugging Face': 'ai',
+  'Google Antigravity': 'ai',
+  Antigravity: 'ai',
+  Cursor: 'ai',
+  'Claude Code': 'ai',
+  'GitHub Copilot': 'ai',
+  DDGS: 'ai',
+  // Cloud & Tools
+  AWS: 'tools',
+  GCP: 'tools',
+  'Google Cloud': 'tools',
+  Azure: 'tools',
+  Vercel: 'tools',
+  Netlify: 'tools',
+  Cloudflare: 'tools',
+  Render: 'tools',
+  Railway: 'tools',
+  Heroku: 'tools',
   Docker: 'tools',
   Kubernetes: 'tools',
+  Terraform: 'tools',
+  Ansible: 'tools',
+  Jenkins: 'tools',
   Git: 'tools',
   GitHub: 'tools',
+  GitLab: 'tools',
   'GitHub Actions': 'tools',
   'CI/CD': 'tools',
   Vitest: 'tools',
   Jest: 'tools',
   Playwright: 'tools',
+  'Headless Playwright': 'tools',
+  Cypress: 'tools',
+  Selenium: 'tools',
+  Pytest: 'tools',
   Linux: 'tools',
+  Nginx: 'tools',
+  Prometheus: 'tools',
+  Grafana: 'tools',
   Figma: 'tools',
   Postman: 'tools',
-  Vite: 'tools',
+  Jira: 'tools',
+  Linear: 'tools',
 };
+
+const SKILL_CATEGORY_MAP_LOWER: Record<string, SkillCategoryKey> = Object.fromEntries(
+  Object.entries(SKILL_CATEGORY_MAP).map(([k, v]) => [k.toLowerCase(), v])
+);
 
 const RELATED_SKILLS: Record<string, string[]> = {
   React: ['Next.js', 'TypeScript', 'Tailwind CSS', 'Redux'],
@@ -216,11 +316,26 @@ export function normalizeSkillEntry(raw: string): {
   const finalSkill = canonical ?? trimmed;
   const correctedFrom = canonical && canonical !== trimmed ? trimmed : undefined;
 
-  let category: SkillCategoryKey = SKILL_CATEGORY_MAP[finalSkill] ?? 'other';
+  let category: SkillCategoryKey =
+    SKILL_CATEGORY_MAP[finalSkill] ?? SKILL_CATEGORY_MAP_LOWER[finalSkill.toLowerCase()] ?? 'other';
   if (category === 'other') {
     const baseName = finalSkill.split('(')[0]?.trim() ?? '';
     const baseCanonical = SKILL_ALIASES[baseName.toLowerCase()] ?? baseName;
-    category = SKILL_CATEGORY_MAP[baseCanonical] ?? 'other';
+    category =
+      SKILL_CATEGORY_MAP[baseCanonical] ??
+      SKILL_CATEGORY_MAP_LOWER[baseCanonical.toLowerCase()] ??
+      'other';
+  }
+  if (category === 'other') {
+    if (/\b(?:llm|llms|gpt|gemini|openai|ollama|rag|prompt|antigravity|langchain|llamaindex|embedding|embeddings|copilot)\b/i.test(finalSkill)) {
+      category = 'ai';
+    } else if (/\b(?:rest\s*api|apis|graphql|grpc|websocket|postgres|postgresql|mysql|sqlite|mongodb|redis|supabase|firebase)\b/i.test(finalSkill)) {
+      category = 'databases';
+    } else if (/\b(?:docker|kubernetes|aws|gcp|azure|vercel|netlify|cloudflare|ci\/cd|git|github|playwright|jest|vitest|cypress|terraform|linux|nginx)\b/i.test(finalSkill)) {
+      category = 'tools';
+    } else if (/\b(?:react|next\.?js|vue|angular|svelte|tailwind|expo|flutter|vite)\b/i.test(finalSkill)) {
+      category = 'frameworks';
+    }
   }
 
   return { skill: finalSkill, correctedFrom, category };
