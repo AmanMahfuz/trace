@@ -1694,7 +1694,7 @@ export function PrepReviewClient({
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
-    fitResumeToPages(normalizedFinalResume, 1)
+    fitResumeToPages(normalizedFinalResume, 1, { seekingLine })
       .then((result) => {
         if (!active) return;
         const blob = new Blob([new Uint8Array(result.pdfBytes)], { type: 'application/pdf' });
@@ -1708,7 +1708,7 @@ export function PrepReviewClient({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [normalizedFinalResume]);
+  }, [normalizedFinalResume, seekingLine]);
 
   const unifiedCoverage = useMemo(
     () =>
@@ -3746,6 +3746,35 @@ export function PrepReviewClient({
                   value={inlineDraftText}
                   onChange={(e) => setInlineDraftText(e.target.value)}
                 />
+                {inlineRewriteTarget.sectionPath === 'summary' &&
+                  corePlan.summaryFacts.length > 0 && (
+                    <div className="rounded-lg bg-[#E8F3F0]/45 border border-[#005C55]/25 p-2.5 flex flex-col gap-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#003733]">
+                          Proven facts for {roleTitle} ({corePlan.summaryFacts.length})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={rewritingInline}
+                          onClick={() => {
+                            setInlineRewriteMode('jd_align');
+                            setInlineRewriteInstruction(
+                              `Lead with ONLY these proven facts (add no new tools or numbers): ${corePlan.summaryFacts.slice(0, 5).join(' | ')}`
+                            );
+                            setInlineRewriteTool('specific');
+                          }}
+                          className="px-2.5 py-1 rounded bg-[#005C55] text-white hover:bg-[#0F766E] text-[11px] font-medium disabled:opacity-50"
+                        >
+                          Pivot using proven facts (AI)
+                        </button>
+                      </div>
+                      <ul className="text-[10.5px] text-[#3E4947] list-disc pl-4 space-y-0.5 max-h-20 overflow-y-auto">
+                        {corePlan.summaryFacts.slice(0, 4).map((fact, idx) => (
+                          <li key={`sf-${idx}`}>{fact}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 {inlineRewriteTarget.sectionPath === 'basics.title' && (
                   <div className="rounded-lg bg-[#F7FAF8] border border-[#BDC9C6] p-2.5 flex flex-col gap-1.5">
                     <label

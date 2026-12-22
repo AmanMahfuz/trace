@@ -50,7 +50,9 @@ export async function GET(
     matched_preferred?: string[];
     matched_skills?: string[];
     hidden_skills?: string[];
+    seeking_line?: string;
   };
+  const seekingLine = typeof gap.seeking_line === 'string' ? gap.seeking_line.trim() : '';
   const hiddenSkills = Array.isArray(gap.hidden_skills)
     ? gap.hidden_skills.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
     : [];
@@ -77,6 +79,7 @@ export async function GET(
   const { pdfBytes } = await fitResumeToPages(finalData, 1, {
     emphasizeKeywords: true,
     highlightKeywords: matchedKeywords,
+    seekingLine,
   });
 
   const safeName = (finalData.basics.name || 'Candidate').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
