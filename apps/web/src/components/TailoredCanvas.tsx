@@ -21,6 +21,7 @@ export interface InlinePendingSuggestion {
 export interface TailoredCanvasProps {
   resume: ResumeDocument;
   hiddenSkills: string[];
+  seekingLine?: string;
   changedTargetIds?: Set<string>;
   flaggedTargetIds?: Set<string>;
   flashingTargetIds?: Record<string, boolean>;
@@ -62,6 +63,7 @@ export interface TailoredCanvasProps {
 export function TailoredCanvas({
   resume,
   hiddenSkills,
+  seekingLine = '',
   changedTargetIds = new Set(),
   flaggedTargetIds = new Set(),
   flashingTargetIds = {},
@@ -340,6 +342,11 @@ export function TailoredCanvas({
             </button>
           )}
         </div>
+        {seekingLine.trim() && (
+          <p className="text-[10.5px] italic text-[#005C55] font-medium">
+            {seekingLine.trim()}
+          </p>
+        )}
         {view.header.contactParts.length > 0 && (
           <p
             onMouseEnter={() => onHoverTargetId?.('basics.contact')}

@@ -29,6 +29,7 @@ import {
   type PreviewDoubleClickTarget,
 } from '@/components/InteractiveA4Preview';
 import { TailoredCanvas, type InlinePendingSuggestion } from '@/components/TailoredCanvas';
+import { GapDrawer } from '@/components/GapDrawer';
 import {
   checkResumeTruth,
   checkSuggestionFacts,
@@ -113,6 +114,8 @@ export interface PrepReviewProps {
   baseResume?: Record<string, unknown>;
   baseResumeId?: string;
   parsedJd?: Record<string, unknown>;
+  initialHiddenSkills?: string[];
+  initialSeekingLine?: string;
 }
 
 type HoverKeyword = { term: string; kind: 'matched' | 'weak' | 'missing' } | null;
@@ -295,6 +298,8 @@ export function PrepReviewClient({
   baseResume = {},
   baseResumeId,
   parsedJd,
+  initialHiddenSkills = [],
+  initialSeekingLine = '',
 }: PrepReviewProps) {
   const [{ diffs, past }, dispatch] = useReducer(diffsReducer, {
     diffs: initialDiffs,
@@ -352,7 +357,9 @@ export function PrepReviewClient({
     }
   });
   const [truthConfirmed, setTruthConfirmed] = useState(false);
+  const [seekingLine, setSeekingLine] = useState<string>(initialSeekingLine);
   const [hiddenSkillIds, setHiddenSkillIds] = useState<string[]>(() => {
+    if (initialHiddenSkills.length > 0) return initialHiddenSkills;
     if (typeof window === 'undefined') return [];
     try {
       const saved = window.localStorage.getItem(`trace_hidden_skills_${applicationId}`);
@@ -372,6 +379,18 @@ export function PrepReviewClient({
       // ignore storage errors
     }
   }, [applicationId, hiddenSkillIds]);
+
+  const persistPreferences = async (patch: { hiddenSkills?: string[]; seekingLine?: string }) => {
+    try {
+      await fetch(`/api/applications/${applicationId}/preferences`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+    } catch {
+      // non-fatal; localStorage keeps UI state
+    }
+  };
   const [studioView, setStudioView] = useState<'studio' | 'fixes'>('studio');
   const [baseResumePromptDismissed, setBaseResumePromptDismissed] = useState(false);
   const [gapAnswerLog, setGapAnswerLog] = useState<
@@ -1289,21 +1308,22 @@ export function PrepReviewClient({
       )
     );
     if (offRole.length > 0) {
-      setHiddenSkillIds((prev) => Array.from(new Set([...prev, ...offRole])));
-      showToast(`Trimmed ${offRole.length} off-role skills for this job`);
+      const nextHidden = Array.from(new Set([...hiddenSkillIds, ...offRole]));
+      setHiddenSkillIds(nextHidden);
+      void persistPreferences({ hiddenSkills: nextHidden });
+      showToast(`Trimmed ${offRole.length} off-role skills for this job (synced to PDF)`);
     }
     setDismissedTruthIds((prev) => ({ ...prev, [flagKey]: true }));
   };
 
   const handleToggleCanvasSkill = (skill: string) => {
-    setHiddenSkillIds((prev) => {
-      const lower = skill.trim().toLowerCase();
-      const exists = prev.some((s) => s.trim().toLowerCase() === lower);
-      if (exists) {
-        return prev.filter((s) => s.trim().toLowerCase() !== lower);
-      }
-      return [...prev, skill];
-    });
+    const lower = skill.trim().toLowerCase();
+    const exists = hiddenSkillIds.some((s) => s.trim().toLowerCase() === lower);
+    const nextHidden = exists
+      ? hiddenSkillIds.filter((s) => s.trim().toLowerCase() !== lower)
+      : [...hiddenSkillIds, skill];
+    setHiddenSkillIds(nextHidden);
+    void persistPreferences({ hiddenSkills: nextHidden });
   };
 
   const resolveBaseSectionPath = (sectionPath: string, originalText: string): string => {
@@ -2049,7 +2069,10 @@ export function PrepReviewClient({
               {hiddenSkillIds.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setHiddenSkillIds([])}
+                  onClick={() => {
+                    setHiddenSkillIds([]);
+                    void persistPreferences({ hiddenSkills: [] });
+                  }}
                   className="text-[11px] font-medium text-[#005C55] hover:underline"
                 >
                   Restore {hiddenSkillIds.length} hidden skill{hiddenSkillIds.length === 1 ? '' : 's'}
@@ -2059,6 +2082,7 @@ export function PrepReviewClient({
             <TailoredCanvas
               resume={normalizedFinalResume}
               hiddenSkills={hiddenSkillIds}
+              seekingLine={seekingLine}
               changedTargetIds={changedTargetIds}
               flashingTargetIds={flashingTargetIds}
               pendingDiffsByTargetId={pendingDiffsByTargetId}
@@ -3184,10 +3208,34 @@ export function PrepReviewClient({
                           {(flag.where === 'Header title' || flag.where === 'Headline') && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setDismissedTruthIds((prev) => ({ ...prev, [flag.flagKey]: true }))
-                              }
-                              className="px-2 py-0.5 rounded border border-[#005C55]/40 bg-[#E8F3F0] text-[#003733] text-[11px] font-medium"
+                              onClick={async () => {
+                                const titleDiffIds = diffs
+                                  .filter(
+                                    (d) =>
+                                      d.status === 'accepted' &&
+                                      (d.section_path === 'basics.title' ||
+                                        d.section_path === 'title' ||
+                                        d.section_path === 'headline')
+                                  )
+                                  .map((d) => d.id);
+                                if (titleDiffIds.length > 0) {
+                                  const supabase = createClient();
+                                  await supabase
+                                    .from('resume_diffs')
+                                    .update({ approval_status: 'rejected' })
+                                    .in('id', titleDiffIds)
+                                    .eq('user_id', userId);
+                                  dispatch({
+                                    type: 'SET_MANY_STATUS',
+                                    ids: titleDiffIds,
+                                    status: 'rejected',
+                                  });
+                                  showToast('Restored your original headline');
+                                } else {
+                                  setDismissedTruthIds((prev) => ({ ...prev, [flag.flagKey]: true }));
+                                }
+                              }}
+                              className="px-2 py-0.5 rounded border border-[#005C55]/40 bg-[#E8F3F0] text-[#003733] text-[11px] font-medium hover:bg-[#CCFBF1]"
                             >
                               Keep your original
                             </button>
@@ -3510,65 +3558,103 @@ export function PrepReviewClient({
       </main>
       )}
 
-      {/* Bottom Drawer: Top 3 Gap Questions (Studio View) */}
+      {/* Bottom Drawer: One-Tap Gap Flow (Studio View) */}
       {studioView === 'studio' && groupedGaps.length > 0 && (
-        <div className="border-t border-[#BDC9C6] bg-white z-20 shrink-0">
-          <button
-            type="button"
-            onClick={() => setGapDrawerOpen((open) => !open)}
-            className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-3 text-left hover:bg-[#F7FAF8] transition-colors"
-            aria-expanded={gapDrawerOpen}
-          >
-            <span className="flex items-center gap-2 text-[12px] font-semibold text-[#181C1C]">
-              <span className="material-symbols-outlined text-[16px] text-[#005C55]" aria-hidden="true">
-                help_outline
-              </span>
-              <span>
-                {Math.min(3, groupedGaps.length)} gap question{Math.min(3, groupedGaps.length) === 1 ? '' : 's'}
-                {groupedGaps.length > 3 ? ` (${liveMissing.length} missing skills grouped)` : ''}
-              </span>
-            </span>
-            <span className="font-mono text-[10.5px] text-[#005C55]">
-              {gapDrawerOpen ? 'Hide ↓' : 'Show ↑'}
-            </span>
-          </button>
-          {gapDrawerOpen && (
-            <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pb-3.5 pt-1 grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              {groupedGaps.slice(0, 3).map((group) => (
-                <div
-                  key={group.family}
-                  className="rounded-lg border border-[#BDC9C6] bg-[#F7FAF8] p-3 flex flex-col gap-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[12px] font-semibold text-[#181C1C]">{group.family}</span>
-                    <span className="font-mono text-[10px] text-[#6E7977]">
-                      {group.requirements.length} skill{group.requirements.length === 1 ? '' : 's'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#3E4947] leading-snug">
-                    Have you used any of these in a real project, job, or coursework?
-                  </p>
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {group.requirements.map((r) => (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => {
-                          setEvidenceSkill(r.name);
-                          setStudioView('fixes');
-                          setLeftTab('gaps');
-                        }}
-                        className="px-2 py-0.5 rounded bg-white border border-[#BDC9C6] text-[10.5px] font-medium text-[#181C1C] hover:border-[#005C55] hover:text-[#005C55] transition-colors"
-                      >
-                        {r.name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <GapDrawer
+          open={gapDrawerOpen}
+          onToggleOpen={() => setGapDrawerOpen((open) => !open)}
+          fitBand={fitSummary.band}
+          groups={groupedGaps}
+          totalMissingCount={liveMissing.length}
+          resume={matchCoreBase}
+          allItems={(() => {
+            const core = indexResume(matchCoreBase);
+            return [
+              ...core.experience.map((e) => ({
+                itemId: e.id,
+                kind: 'experience' as const,
+                name:
+                  matchCoreBase.experience[e.ref]?.company ||
+                  matchCoreBase.experience[e.ref]?.role ||
+                  'Experience',
+              })),
+              ...core.projects.map((p) => ({
+                itemId: p.id,
+                kind: 'project' as const,
+                name: matchCoreBase.projects[p.ref]?.name || 'Project',
+              })),
+            ];
+          })()}
+          decisions={gapDecisions}
+          savingSkill={savingGapBullet ? activeGapSkill : null}
+          onDecision={(skill, status) => {
+            setGapDecisions((prev) => ({ ...prev, [skill]: status }));
+            if (status === 'learning') {
+              showToast(`Saved ${skill} as learning (not added as a work bullet)`);
+            } else if (status === 'not_me') {
+              showToast(`Added ${skill} to Learn next`);
+            } else if (status === 'skipped') {
+              showToast(`Skipped ${skill}`);
+            }
+          }}
+          onNotMeAllRemaining={(skills) => {
+            setGapDecisions((prev) => {
+              const next = { ...prev };
+              for (const s of skills) next[s] = 'not_me';
+              return next;
+            });
+            showToast(`Marked ${skills.length} remaining gap${skills.length === 1 ? '' : 's'} as Not me`);
+          }}
+          onAcceptBullet={async ({ skill, placement, use, level, bulletText }) => {
+            setError(null);
+            setEvidenceSkill(skill);
+            setSavingGapBullet(true);
+            try {
+              const res = await fetch(`/api/applications/${applicationId}/verify-skill`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  skill,
+                  whereUsed: placement.name,
+                  whatDid: bulletText,
+                  result: 'Verified via gap drawer',
+                  customBullet: bulletText,
+                  autoAccept: true,
+                }),
+              });
+              const data = (await res.json().catch(() => ({}))) as { diff?: DiffRow; error?: string };
+              if (!res.ok || !data.diff) {
+                setError(data.error || 'Could not save verified skill bullet.');
+                return false;
+              }
+              dispatch({ type: 'ADD_DIFF', diff: { ...data.diff, status: 'accepted' } });
+              triggerFlash([data.diff.section_path]);
+              setGapDecisions((prev) => ({ ...prev, [skill]: 'used' }));
+              setGapAnswerLog((prev) => [
+                ...prev.filter((entry) => entry.skill.toLowerCase() !== skill.toLowerCase()),
+                {
+                  skill,
+                  item: placement.name,
+                  level:
+                    level === 'strong'
+                      ? 'Strong'
+                      : level === 'comfortable'
+                        ? 'Comfortable'
+                        : 'Used a little',
+                  kind: use,
+                  date: new Date().toISOString().slice(0, 10),
+                },
+              ]);
+              showToast(`Added ${skill} bullet to ${placement.name}`);
+              return true;
+            } catch {
+              setError('Network error while saving gap bullet.');
+              return false;
+            } finally {
+              setSavingGapBullet(false);
+            }
+          }}
+        />
       )}
 
       {/* Double-click 5-tool editor modal for Studio view */}
@@ -3660,6 +3746,36 @@ export function PrepReviewClient({
                   value={inlineDraftText}
                   onChange={(e) => setInlineDraftText(e.target.value)}
                 />
+                {inlineRewriteTarget.sectionPath === 'basics.title' && (
+                  <div className="rounded-lg bg-[#F7FAF8] border border-[#BDC9C6] p-2.5 flex flex-col gap-1.5">
+                    <label
+                      htmlFor="inline-seeking-line"
+                      className="font-mono text-[10px] uppercase tracking-wider text-[#3E4947]"
+                    >
+                      Optional &ldquo;Seeking...&rdquo; line (keeps your headline truthful)
+                    </label>
+                    <div className="flex gap-2">
+                      <TextInput
+                        id="inline-seeking-line"
+                        name="inlineSeekingLine"
+                        type="text"
+                        placeholder={`e.g. Seeking junior ${roleTitle.toLowerCase()} roles`}
+                        value={seekingLine}
+                        onChange={(e) => setSeekingLine(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void persistPreferences({ seekingLine });
+                          showToast(seekingLine.trim() ? 'Saved Seeking line' : 'Cleared Seeking line');
+                        }}
+                        className="px-3 py-1 rounded-md border border-[#005C55]/40 bg-white text-[#003733] hover:bg-[#E8F3F0] text-[11.5px] font-medium whitespace-nowrap"
+                      >
+                        Save line
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {inlineRewriteTarget.sectionPath === 'basics.title' &&
                   inlineDraftText.trim() &&
                   inlineDraftText.trim() !== inlineRewriteTarget.text.trim() && (() => {
