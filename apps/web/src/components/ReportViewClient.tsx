@@ -1,0 +1,230 @@
+'use client';
+
+import Link from 'next/link';
+import { useState } from 'react';
+
+export interface ReportViewClientProps {
+  applicationId: string;
+  companyName: string;
+  roleTitle: string;
+  personaLabel: string;
+  missingSkills: string[];
+  matchedSkills: string[];
+  transcript: Array<{ role: 'user' | 'interviewer'; text: string }>;
+  evaluation: {
+    overall_score?: number;
+    recommendation?: string;
+    strengths?: string[];
+    gaps?: string[];
+    summary?: string;
+  } | null;
+}
+
+export function ReportViewClient({
+  applicationId,
+  companyName,
+  roleTitle,
+  personaLabel,
+  missingSkills,
+  matchedSkills,
+  transcript,
+  evaluation,
+}: ReportViewClientProps) {
+  const [view, setView] = useState<'report' | 'autopsy'>('report');
+  const userTurns = transcript.filter((t) => t.role === 'user');
+  const hasSession = transcript.length > 0;
+  const overallScore =
+    typeof evaluation?.overall_score === 'number' ? evaluation.overall_score : null;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-surface-subtle text-on-surface font-body">
+      <header className="sticky top-0 z-30 w-full min-h-14 py-space-2 bg-surface border-b border-outline px-space-4 sm:px-space-6 flex flex-wrap items-center justify-between gap-space-4 shrink-0">
+        <div className="flex items-center gap-space-3 shrink-0">
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center gap-1.5 font-label text-label-md text-on-surface-variant hover:text-on-surface"
+          >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+              arrow_back
+            </span>
+            <span>Command Center</span>
+          </Link>
+
+          <div className="w-px h-5 bg-outline hidden sm:block" />
+
+          <h1 className="font-headline text-headline-md text-on-surface">
+            {roleTitle} · {companyName}
+          </h1>
+
+          <span className="hidden md:inline px-2.5 py-space-1 rounded-full bg-surface-subtle border border-outline font-mono text-mono-xs text-muted uppercase tracking-wider">
+            {personaLabel}
+          </span>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Report view"
+          className="inline-flex items-center p-space-1 rounded-md bg-surface-desk border border-outline gap-space-1 shrink-0"
+        >
+          <button
+            role="tab"
+            type="button"
+            aria-selected={view === 'report'}
+            onClick={() => setView('report')}
+            className={`px-space-3 py-space-1 rounded font-label text-label-sm transition-colors ${
+              view === 'report'
+                ? 'bg-surface text-on-surface'
+                : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            Interview Report
+          </button>
+          <button
+            role="tab"
+            type="button"
+            aria-selected={view === 'autopsy'}
+            onClick={() => setView('autopsy')}
+            className={`px-space-3 py-space-1 rounded font-label text-label-sm transition-colors ${
+              view === 'autopsy'
+                ? 'bg-surface text-on-surface'
+                : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            Rejection Autopsy
+          </button>
+        </div>
+
+        <Link
+          href={`/arena/${applicationId}/setup`}
+          className="h-9 px-space-4 rounded-full bg-obsidian text-on-obsidian hover:bg-primary font-label text-label-sm inline-flex items-center gap-1.5 shrink-0 transition-colors duration-state-change"
+        >
+          <span>{hasSession ? 'Retry Interview' : 'Start Interview'}</span>
+          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+            arrow_forward
+          </span>
+        </Link>
+      </header>
+
+      {view === 'report' ? (
+        <main className="flex-1 w-full max-w-[1200px] mx-auto border-x border-outline bg-surface px-space-4 sm:px-space-8 py-space-6 sm:py-space-8 flex flex-col gap-space-6">
+          <section
+            aria-label="Session summary metrics"
+            className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-px bg-outline border border-outline items-stretch"
+          >
+            <div className="bg-surface p-space-5 flex flex-col justify-between gap-space-2 h-full">
+              <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
+                Session Status
+              </span>
+              <span className="font-headline text-headline-lg text-obsidian tabular-nums">
+                {overallScore !== null
+                  ? `${overallScore.toFixed(1)} / 4.0`
+                  : hasSession
+                    ? `${userTurns.length} Turn${userTurns.length === 1 ? '' : 's'}`
+                    : 'Not started'}
+              </span>
+              <p className="font-body text-body-sm text-on-surface-variant">
+                {evaluation?.recommendation ||
+                  (hasSession ? 'Transcript recorded' : 'Complete a mock interview to generate a score')}
+              </p>
+            </div>
+
+            <div className="bg-surface p-space-5 flex flex-col justify-between gap-space-2 h-full">
+              <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
+                JD Strengths
+              </span>
+              <span className="font-headline text-headline-lg text-obsidian tabular-nums">
+                {matchedSkills.length}
+              </span>
+              <p className="font-body text-body-sm text-on-surface-variant">
+                {matchedSkills.slice(0, 3).join(', ') || 'See Prep page for details'}
+              </p>
+            </div>
+
+            <div className="bg-surface p-space-5 flex flex-col justify-between gap-space-2 h-full">
+              <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
+                True Gaps
+              </span>
+              <span className="font-headline text-headline-lg text-warning tabular-nums">
+                {missingSkills.length}
+              </span>
+              <p className="font-body text-body-sm text-on-surface-variant">
+                {missingSkills.slice(0, 3).join(', ') || 'No major gaps flagged'}
+              </p>
+            </div>
+
+            <div className="bg-surface p-space-5 flex flex-col justify-between gap-space-2 h-full">
+              <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
+                Next Step
+              </span>
+              <Link
+                href={`/prep/${applicationId}`}
+                className="font-title text-title-sm text-primary hover:underline"
+              >
+                Open Prep Studio →
+              </Link>
+              <p className="font-body text-body-sm text-on-surface-variant">
+                Review tailored resume &amp; truth checks
+              </p>
+            </div>
+          </section>
+
+          {!hasSession ? (
+            <section className="rounded-lg border border-outline bg-surface-subtle p-space-8 text-center flex flex-col items-center gap-space-3">
+              <h2 className="font-headline text-headline-md text-on-surface">
+                No interview session recorded yet for {companyName}
+              </h2>
+              <p className="font-body text-body-md text-on-surface-variant max-w-prose">
+                Start a mock interview grounded in your tailored resume and the {roleTitle} job description to populate transcript evidence and feedback here.
+              </p>
+              <Link
+                href={`/arena/${applicationId}/setup`}
+                className="h-10 px-space-5 rounded-full bg-primary text-on-primary hover:bg-obsidian font-label text-label-sm inline-flex items-center gap-1.5"
+              >
+                Configure Mock Interview →
+              </Link>
+            </section>
+          ) : (
+            <section className="flex flex-col gap-space-4">
+              <h2 className="font-headline text-headline-md text-on-surface">
+                Transcript Evidence
+              </h2>
+              {transcript.map((t, i) => (
+                <article
+                  key={i}
+                  className="bg-surface rounded-lg border border-outline p-space-5 flex flex-col gap-space-2"
+                >
+                  <span className="font-mono text-mono-xs text-primary uppercase tracking-wider">
+                    {t.role === 'user' ? 'YOUR ANSWER' : 'INTERVIEWER'}
+                  </span>
+                  <p className="font-body text-body-sm text-on-surface leading-relaxed">{t.text}</p>
+                </article>
+              ))}
+            </section>
+          )}
+        </main>
+      ) : (
+        <main className="flex-1 w-full max-w-[1200px] mx-auto border-x border-outline bg-surface px-space-4 sm:px-space-8 py-space-6 sm:py-space-8 flex flex-col gap-space-5">
+          <h2 className="font-headline text-headline-md text-on-surface">
+            Gap Analysis &amp; Study Focus — {roleTitle}
+          </h2>
+          {missingSkills.length === 0 ? (
+            <p className="font-body text-body-md text-on-surface-variant">
+              No unresolved missing skills recorded for {companyName}.
+            </p>
+          ) : (
+            <ul className="divide-y divide-outline border border-outline rounded-lg bg-surface">
+              {missingSkills.map((skill) => (
+                <li key={skill} className="p-space-4 flex items-center justify-between gap-space-3">
+                  <span className="font-title text-title-sm text-obsidian">{skill}</span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-mono text-mono-xs">
+                    Gap to address
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </main>
+      )}
+    </div>
+  );
+}

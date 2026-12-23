@@ -232,7 +232,7 @@ export default function InterviewSetupPage() {
         {/* Bottom Action Row */}
         <footer className="p-space-5 sm:p-space-8 bg-surface flex items-center justify-end">
           <Link
-            href={`/arena/${appId}`}
+            href={`/arena/${appId}?persona=${persona}&mode=${mode}&length=${length}`}
             className="h-11 px-space-6 rounded-full bg-primary text-on-primary hover:bg-obsidian font-label text-label-md font-semibold inline-flex items-center gap-space-2 transition-colors duration-state-change"
           >
             <span>Enter Interview Room</span>

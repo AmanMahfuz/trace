@@ -459,6 +459,7 @@ export function PrepReviewClient({
     }
   };
   const [studioView, setStudioView] = useState<'studio' | 'fixes'>('studio');
+  const [mobilePane, setMobilePane] = useState<'edit' | 'original'>('edit');
   const [baseResumePromptDismissed, setBaseResumePromptDismissed] = useState(false);
   const [gapAnswerLog, setGapAnswerLog] = useState<
     Array<{ skill: string; item: string; level: string; kind: string; date: string }>
@@ -2175,18 +2176,54 @@ export function PrepReviewClient({
             <span aria-hidden="true">·</span>
             <span>{needsReviewCount} needs review</span>
             <span aria-hidden="true">·</span>
-            <span>
-              {liveMissing.length} gap{liveMissing.length === 1 ? '' : 's'}
-            </span>
+            <span>{`${liveMissing.length} ${liveMissing.length === 1 ? 'gap' : 'gaps'}`}</span>
           </div>
         </div>
       </div>
 
       {studioView === 'studio' ? (
-        <main className="flex-1 lg:min-h-0 lg:overflow-hidden max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-5 flex flex-col lg:grid lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-6 items-start lg:items-stretch">
+        <main className="flex-1 lg:min-h-0 lg:overflow-hidden max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-4 sm:pt-5 flex flex-col lg:grid lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-6 items-start lg:items-stretch">
+          <div
+            role="tablist"
+            aria-label="Mobile workspace view"
+            className="lg:hidden w-full grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#EBEFED] border border-[#BDC9C6]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobilePane === 'edit'}
+              onClick={() => setMobilePane('edit')}
+              className={`py-1.5 rounded-md text-[12px] font-medium transition-colors ${
+                mobilePane === 'edit' ? 'bg-white text-[#181C1C] shadow-sm' : 'text-[#3E4947]'
+              }`}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobilePane === 'original'}
+              onClick={() => setMobilePane('original')}
+              className={`py-1.5 rounded-md text-[12px] font-medium transition-colors ${
+                mobilePane === 'original' ? 'bg-white text-[#181C1C] shadow-sm' : 'text-[#3E4947]'
+              }`}
+            >
+              Original
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={false}
+              onClick={() => setStudioView('fixes')}
+              className="py-1.5 rounded-md text-[12px] font-medium text-[#3E4947] transition-colors"
+            >
+              JD Match
+            </button>
+          </div>
+
           <section
             aria-label="Editable tailored resume canvas"
-            className="w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-2 pb-6 flex flex-col gap-3"
+            className={`${mobilePane === 'edit' ? 'flex' : 'hidden'} lg:flex w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-2 pb-6 flex-col gap-3`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 px-1">
               <div className="flex items-center gap-2">
@@ -2243,7 +2280,7 @@ export function PrepReviewClient({
           <aside
             ref={originalPaneRef}
             aria-label="Original master resume reference"
-            className="w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-6 flex flex-col gap-3"
+            className={`${mobilePane === 'original' ? 'flex' : 'hidden'} lg:flex w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-6 flex-col gap-3`}
           >
             <div className="flex items-center justify-between gap-2 px-1">
               <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#3E4947]">

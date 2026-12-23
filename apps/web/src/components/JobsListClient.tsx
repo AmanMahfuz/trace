@@ -49,25 +49,62 @@ export function JobsListClient({
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<'recent' | 'coverage'>('recent');
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({});
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+
+  const effectiveJobs = useMemo(
+    () => jobs.map((j) => (statusOverrides[j.id] ? { ...j, status: statusOverrides[j.id]! } : j)),
+    [jobs, statusOverrides]
+  );
+
+  const handleStatusChange = async (jobId: string, nextStatus: string) => {
+    const prev = statusOverrides[jobId];
+    setStatusOverrides((curr) => ({ ...curr, [jobId]: nextStatus }));
+    setUpdatingId(jobId);
+    try {
+      const res = await fetch(`/api/applications/${jobId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus.toLowerCase() }),
+      });
+      if (!res.ok) {
+        setStatusOverrides((curr) => {
+          const copy = { ...curr };
+          if (prev) copy[jobId] = prev;
+          else delete copy[jobId];
+          return copy;
+        });
+      }
+    } catch {
+      setStatusOverrides((curr) => {
+        const copy = { ...curr };
+        if (prev) copy[jobId] = prev;
+        else delete copy[jobId];
+        return copy;
+      });
+    } finally {
+      setUpdatingId(null);
+    }
+  };
 
   const counts = useMemo(() => {
     const map: Record<(typeof STATUS_TABS)[number], number> = {
-      All: jobs.length,
+      All: effectiveJobs.length,
       Saved: 0,
       Applied: 0,
       Interview: 0,
       Offer: 0,
       Rejected: 0,
     };
-    for (const job of jobs) {
+    for (const job of effectiveJobs) {
       map[normalizeStatus(job.status)] += 1;
     }
     return map;
-  }, [jobs]);
+  }, [effectiveJobs]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = jobs.filter((job) => {
+    const list = effectiveJobs.filter((job) => {
       if (activeTab !== 'All' && normalizeStatus(job.status) !== activeTab) {
         return false;
       }
@@ -187,8 +224,12 @@ export function JobsListClient({
                           : `${job.tailoredScore}%`}
                       </td>
                       <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
+                        <select
+                          aria-label={`Status for ${job.roleTitle} at ${job.companyName}`}
+                          value={statusLabel}
+                          disabled={updatingId === job.id}
+                          onChange={(e) => void handleStatusChange(job.id, e.target.value)}
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border border-transparent focus:outline-none focus:ring-2 focus:ring-[#005C55]/25 cursor-pointer ${
                             isInterview
                               ? 'bg-[#CCFBF1] text-[#115E59]'
                               : statusLabel === 'Applied'
@@ -196,8 +237,12 @@ export function JobsListClient({
                                 : 'bg-[#EBEFED] text-[#3E4947]'
                           }`}
                         >
-                          {statusLabel}
-                        </span>
+                          <option value="Saved">Saved</option>
+                          <option value="Applied">Applied</option>
+                          <option value="Interview">Interview</option>
+                          <option value="Offer">Offer</option>
+                          <option value="Rejected">Rejected</option>
+                        </select>
                       </td>
                       <td className="py-3.5 px-4 text-[#3E4947] tabular-nums whitespace-nowrap">
                         {formatShortDate(job.createdAt)}

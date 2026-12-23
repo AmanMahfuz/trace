@@ -284,6 +284,12 @@ export function OnboardingFlow({ userEmail }: { userEmail: string }) {
 
           <div className="flex items-center gap-2.5">
             <Link
+              href="/resumes/new"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E8F3F0] text-[#003733] border border-[#005C55]/25 hover:bg-[#D5EAE4] text-[13px] font-medium transition-colors"
+            >
+              Start from scratch
+            </Link>
+            <Link
               href="/dashboard"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#181C1C] border border-[#BDC9C6] hover:bg-[#F1F4F3] text-[13px] font-medium transition-colors"
             >

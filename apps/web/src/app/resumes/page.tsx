@@ -208,11 +208,13 @@ export default async function ResumesPage() {
                 >
                   Download PDF
                 </a>
-                <DeleteEntityButton
-                  endpoint={`/api/resumes/${baseResume.id}`}
-                  ariaLabel={`Delete ${baseResume.title || 'Master Resume'}`}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-white border border-[#FECDD3] text-[#9F1239] hover:bg-[#FFE4E6] text-[13px] font-medium transition-colors"
-                />
+                {apps.length === 0 && (
+                  <DeleteEntityButton
+                    endpoint={`/api/resumes/${baseResume.id}`}
+                    ariaLabel={`Delete ${baseResume.title || 'Master Resume'}`}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-white border border-[#FECDD3] text-[#9F1239] hover:bg-[#FFE4E6] text-[13px] font-medium transition-colors"
+                  />
+                )}
               </div>
             </div>
           </section>
