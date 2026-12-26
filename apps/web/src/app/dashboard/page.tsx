@@ -54,12 +54,14 @@ export default async function DashboardPage() {
           'id, application_id, section_path, original_text, proposed_text, reasoning, approval_status, hallucination_flag'
         )
         .eq('user_id', user.id)
-        .order('created_at', { ascending: true }),
+        .order('created_at', { ascending: true })
+        .limit(200),
       supabase
         .from('canonical_profiles')
         .select('id, parsed_json')
         .eq('user_id', user.id)
-        .order('created_at', { ascending: true }),
+        .order('created_at', { ascending: true })
+        .limit(15),
     ]);
 
   const apps = applications ?? [];

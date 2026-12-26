@@ -2,11 +2,12 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { SignOutButton } from '@/components/SignOutButton';
 import { ResumeExtractionAnimationCard } from '@/components/ResumeExtractionAnimationCard';
 import { TraceLogo } from '@/components/TraceLogo';
 import { DateInput, Field, FieldStack, Textarea, TextInput } from '@/components/ui/FormControls';
+import { useSpeechToText } from '@/components/resume-builder/useSpeechToText';
 import { normalizeResume, parseSkillInputText, type ResumeDocument } from '@/lib/schemas';
 
 type Mode = 'upload' | 'verify';
@@ -53,7 +54,14 @@ export function OnboardingFlow({ userEmail }: { userEmail: string }) {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>('upload');
   const [file, setFile] = useState<File | null>(null);
+  const [brainDumpText, setBrainDumpText] = useState('');
+  const [extractSourceName, setExtractSourceName] = useState('resume.pdf');
   const [extracting, setExtracting] = useState(false);
+
+  const handleVoiceBrainDump = useCallback((chunk: string) => {
+    setBrainDumpText((prev) => (prev.trim() ? `${prev.trim()} ${chunk}` : chunk));
+  }, []);
+  const mic = useSpeechToText(handleVoiceBrainDump);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [scanStage, setScanStage] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -99,12 +107,57 @@ export function OnboardingFlow({ userEmail }: { userEmail: string }) {
     return () => window.clearInterval(timer);
   }, [extracting]);
 
+  const applyExtractedProfile = (rawProfile: unknown, defaultTitle: string) => {
+    const doc = normalizeResume(rawProfile);
+    const eduList: EducationItem[] = doc.education.map((e) => ({
+      institution: e.institution,
+      degree: e.degree,
+      branch: e.branch,
+      dates: e.dates,
+      score: e.score,
+    }));
+    const projList: ProjectItem[] = doc.projects.map((pr) => ({
+      name: pr.name,
+      tech: pr.tech.join(', '),
+      dates: pr.dates,
+      bullets: pr.bullets.join('\n'),
+    }));
+    const expList: ExperienceItem[] = doc.experience.map((ex) => ({
+      role: ex.role,
+      company: ex.company,
+      dates: ex.dates,
+      bullets: ex.bullets.join('\n'),
+    }));
+
+    setDraft((prev) => ({
+      ...prev,
+      title: defaultTitle || 'Master Resume',
+      fullName: doc.basics.name || prev.fullName,
+      email: doc.basics.email || prev.email,
+      phone: doc.basics.phone,
+      location: doc.basics.location,
+      links: doc.basics.links.join(', '),
+      summary: doc.summary,
+      educationList:
+        eduList.length > 0
+          ? eduList
+          : [{ institution: '', degree: '', branch: '', dates: '', score: '' }],
+      projectsList: projList,
+      experienceList: expList,
+      skills: doc.skills.join(', '),
+      certifications: doc.certifications.join(', '),
+      achievements: doc.achievements.join('\n'),
+    }));
+    setMode('verify');
+  };
+
   const handleExtractUpload = async () => {
     if (!file) {
       setError('Please select a PDF or DOCX resume file.');
       return;
     }
     setError(null);
+    setExtractSourceName(file.name);
     setElapsedMs(0);
     setScanStage(0);
     setExtracting(true);
@@ -122,49 +175,45 @@ export function OnboardingFlow({ userEmail }: { userEmail: string }) {
         return;
       }
 
-      const doc = normalizeResume(data.profile);
-      const eduList: EducationItem[] = doc.education.map((e) => ({
-        institution: e.institution,
-        degree: e.degree,
-        branch: e.branch,
-        dates: e.dates,
-        score: e.score,
-      }));
-      const projList: ProjectItem[] = doc.projects.map((pr) => ({
-        name: pr.name,
-        tech: pr.tech.join(', '),
-        dates: pr.dates,
-        bullets: pr.bullets.join('\n'),
-      }));
-      const expList: ExperienceItem[] = doc.experience.map((ex) => ({
-        role: ex.role,
-        company: ex.company,
-        dates: ex.dates,
-        bullets: ex.bullets.join('\n'),
-      }));
-
-      setDraft((prev) => ({
-        ...prev,
-        title: file.name.replace(/\.(pdf|docx)$/i, '') || 'Master Resume',
-        fullName: doc.basics.name || prev.fullName,
-        email: doc.basics.email || prev.email,
-        phone: doc.basics.phone,
-        location: doc.basics.location,
-        links: doc.basics.links.join(', '),
-        summary: doc.summary,
-        educationList:
-          eduList.length > 0
-            ? eduList
-            : [{ institution: '', degree: '', branch: '', dates: '', score: '' }],
-        projectsList: projList,
-        experienceList: expList,
-        skills: doc.skills.join(', '),
-        certifications: doc.certifications.join(', '),
-        achievements: doc.achievements.join('\n'),
-      }));
-      setMode('verify');
+      applyExtractedProfile(
+        data.profile,
+        file.name.replace(/\.(pdf|docx)$/i, '') || 'Master Resume'
+      );
     } catch {
       setError('Network error while extracting resume. Please try again.');
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const handleExtractBrainDump = async () => {
+    const trimmed = brainDumpText.trim();
+    if (trimmed.length < 40) {
+      setError('Paste at least 40 characters about your degree, projects, or tools.');
+      return;
+    }
+    setError(null);
+    setExtractSourceName('Rough notes');
+    setElapsedMs(0);
+    setScanStage(0);
+    setExtracting(true);
+    try {
+      const fd = new FormData();
+      fd.append('rawText', trimmed);
+      const res = await fetch('/api/resumes/extract', { method: 'POST', body: fd });
+      const data = (await res.json().catch(() => ({}))) as {
+        profile?: unknown;
+        error?: string;
+      };
+
+      if (!res.ok || !data.profile) {
+        setError(data.error || 'Could not extract details from your notes. Please try again.');
+        return;
+      }
+
+      applyExtractedProfile(data.profile, 'Base Resume');
+    } catch {
+      setError('Network error while extracting your notes. Please try again.');
     } finally {
       setExtracting(false);
     }
@@ -451,11 +500,99 @@ export function OnboardingFlow({ userEmail }: { userEmail: string }) {
           </div>
         )}
 
+        {mode === 'upload' && !extracting && (
+          <div className="rounded-xl bg-white border border-[#BDC9C6] p-6 sm:p-8 flex flex-col gap-4 max-w-4xl">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-[#005C55] uppercase tracking-wider font-semibold">
+                02 / Paste Rough Details (Brain-Dump)
+              </span>
+              <span className="font-mono text-[11px] text-[#6E7977]">
+                min 40 chars · {brainDumpText.trim().length} entered
+              </span>
+            </div>
+            <p className="text-[13px] text-[#3E4947]">
+              No resume file? Paste 5–10 messy lines about your degree, projects, internships, and tools. We&apos;ll extract only what you wrote for you to verify.
+            </p>
+            <Textarea
+              rows={5}
+              value={brainDumpText}
+              onChange={(e) => setBrainDumpText(e.target.value)}
+              placeholder={`Example: B.Tech CS at RVCE Bengaluru (2022–2026), 8.6 CGPA. Built a Task Tracker API with FastAPI, PostgreSQL, and JWT login for my college team. Interned at Acme Labs using React and Node.js. Skills: Python, TypeScript, Git, Docker. Phone: +91 98765 43210.`}
+            />
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#EBEFED]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {mic.supported && (
+                  <button
+                    type="button"
+                    onClick={mic.toggle}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-[13px] font-medium transition-colors ${
+                      mic.listening
+                        ? 'border-[#BA1A1A] bg-[#FFDAD6] text-[#93000A]'
+                        : 'border-[#BDC9C6] bg-white text-[#181C1C] hover:bg-[#F1F4F3]'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                      {mic.listening ? 'stop_circle' : 'mic'}
+                    </span>
+                    <span>{mic.listening ? 'Stop listening' : 'Speak (Mic)'}</span>
+                  </button>
+                )}
+                <span className="text-[12px] text-[#3E4947]">
+                  {mic.listening
+                    ? 'Listening… speak naturally about your degree, projects, and tools.'
+                    : 'Uses the same fact-locked extractor — review every field before saving.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleExtractBrainDump}
+                disabled={extracting || brainDumpText.trim().length < 40}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[14px] font-medium disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
+              >
+                <span>Extract &amp; Pre-fill</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  arrow_forward
+                </span>
+              </button>
+            </div>
+            {mic.supported && (
+              <p className="text-[11.5px] text-[#6E7977]">
+                Voice input uses your browser&apos;s speech service (audio may be sent to your browser vendor).
+              </p>
+            )}
+            {mic.error && (
+              <p className="text-[12px] text-[#B45309]">{mic.error}</p>
+            )}
+          </div>
+        )}
+
+        {mode === 'upload' && !extracting && (
+          <div className="rounded-xl bg-white border border-[#BDC9C6] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 max-w-4xl">
+            <div className="flex flex-col gap-1">
+              <h2 className="font-display text-[17px] font-semibold text-[#181C1C]">
+                Don&apos;t have a resume yet?
+              </h2>
+              <p className="text-[13px] text-[#3E4947]">
+                Build a clean, fact-locked 1-page resume right in Resume Studio — then optionally match it to a job.
+              </p>
+            </div>
+            <Link
+              href="/resumes/new"
+              className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#E8F3F0] border border-[#005C55]/30 text-[#003733] hover:bg-[#D5EAE4] text-[13.5px] font-semibold shrink-0 transition-colors"
+            >
+              <span>Start from scratch</span>
+              <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                arrow_forward
+              </span>
+            </Link>
+          </div>
+        )}
+
         {/* Mode: Extracting Telemetry */}
         {mode === 'upload' && extracting && (
           <ResumeExtractionAnimationCard
-            fileName={file?.name || 'resume.pdf'}
-            fileSizeKb={file ? Math.max(1, Math.round(file.size / 1024)) : 120}
+            fileName={extractSourceName}
+            fileSizeKb={file ? Math.max(1, Math.round(file.size / 1024)) : Math.max(1, Math.round(brainDumpText.length / 1024))}
             elapsedMs={elapsedMs}
             scanStage={scanStage}
             onCancel={() => setExtracting(false)}

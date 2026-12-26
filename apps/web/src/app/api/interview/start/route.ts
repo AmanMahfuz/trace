@@ -8,6 +8,10 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? process.env.G
 const StartInterviewSchema = z.object({
   applicationId: z.string().uuid(),
   persona: z.enum(['recruiter', 'technical_lead', 'founder']).default('technical_lead'),
+  mode: z.enum(['text', 'voice']).optional(),
+  openingQuestion: z.string().trim().min(1).max(2000).optional(),
+  durationMinutes: z.number().int().min(5).max(120).optional(),
+  forceNew: z.boolean().optional(),
 });
 
 export async function POST(req: Request) {
@@ -29,7 +33,8 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
-  const { applicationId, persona } = parsedBody.data;
+  const { applicationId, persona, mode, openingQuestion, durationMinutes, forceNew } =
+    parsedBody.data;
 
   // Verify application ownership via RLS (keep diagnostic fields server-side only)
   const { data: app, error: appError } = await supabase
@@ -41,6 +46,79 @@ export async function POST(req: Request) {
 
   if (appError || !app) {
     return NextResponse.json({ error: 'Application not found' }, { status: 404 });
+  }
+
+  // Text-mode sparring is free and resumes an existing in-progress session if present (and not expired with <2 turns)
+  if (mode === 'text') {
+    const durationSec = (durationMinutes ?? 15) * 60;
+    const seededTranscript = openingQuestion
+      ? [{ role: 'interviewer' as const, text: openingQuestion, timestamp: new Date().toISOString() }]
+      : [];
+
+    if (!forceNew) {
+      const { data: openSession } = await supabase
+        .from('interview_sessions')
+        .select('id, started_at, transcript_json')
+        .eq('application_id', app.id)
+        .eq('user_id', user.id)
+        .is('evaluation_json', null)
+        .order('started_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (openSession?.id) {
+        const existingTurns = Array.isArray(openSession.transcript_json)
+          ? (openSession.transcript_json as Array<{ role?: string }>)
+          : [];
+        const userTurns = existingTurns.filter((t) => t?.role === 'user').length;
+        const elapsed = openSession.started_at
+          ? Math.floor((Date.now() - new Date(openSession.started_at).getTime()) / 1000)
+          : 0;
+        const isExpired = Number.isFinite(elapsed) && elapsed >= durationSec;
+
+        if (!(isExpired && userTurns < 2)) {
+          if (existingTurns.length === 0 && seededTranscript.length > 0) {
+            await supabase
+              .from('interview_sessions')
+              .update({ transcript_json: seededTranscript })
+              .eq('id', openSession.id)
+              .eq('user_id', user.id);
+          }
+          return NextResponse.json({
+            sessionId: openSession.id,
+            persona,
+            wsUrl: null,
+            resumed: true,
+          });
+        }
+      }
+    }
+
+    const { data: created, error: createErr } = await supabase
+      .from('interview_sessions')
+      .insert({
+        application_id: app.id,
+        user_id: user.id,
+        persona,
+        mode: 'full-round',
+        transcript_json: seededTranscript,
+      })
+      .select('id')
+      .single();
+
+    if (createErr || !created?.id) {
+      return NextResponse.json(
+        { error: createErr?.message || 'Failed to create text interview session' },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({
+      sessionId: created.id,
+      persona,
+      wsUrl: null,
+      resumed: false,
+    });
   }
 
   // Atomic credit check, debit, and interview session creation in one DB transaction

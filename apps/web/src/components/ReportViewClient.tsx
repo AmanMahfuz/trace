@@ -13,6 +13,15 @@ export interface ReportViewClientProps {
   transcript: Array<{ role: 'user' | 'interviewer'; text: string }>;
   evaluation: {
     overall_score?: number;
+    claim_defense_score?: number;
+    gap_handling_score?: number;
+    verified_strengths?: string[];
+    exposed_weaknesses?: string[];
+    actionable_drills?: Array<{
+      question_asked: string;
+      critique: string;
+      stronger_framing: string;
+    }>;
     recommendation?: string;
     strengths?: string[];
     gaps?: string[];
@@ -117,14 +126,18 @@ export function ReportViewClient({
               </span>
               <span className="font-headline text-headline-lg text-obsidian tabular-nums">
                 {overallScore !== null
-                  ? `${overallScore.toFixed(1)} / 4.0`
+                  ? `${Math.round(overallScore)} / 100`
                   : hasSession
                     ? `${userTurns.length} Turn${userTurns.length === 1 ? '' : 's'}`
                     : 'Not started'}
               </span>
               <p className="font-body text-body-sm text-on-surface-variant">
                 {evaluation?.recommendation ||
-                  (hasSession ? 'Transcript recorded' : 'Complete a mock interview to generate a score')}
+                  (overallScore !== null
+                    ? 'Completed · Practice feedback'
+                    : hasSession
+                      ? 'Transcript recorded (in progress)'
+                      : 'Complete a mock interview to generate a score')}
               </p>
             </div>
 
@@ -184,22 +197,83 @@ export function ReportViewClient({
               </Link>
             </section>
           ) : (
-            <section className="flex flex-col gap-space-4">
-              <h2 className="font-headline text-headline-md text-on-surface">
-                Transcript Evidence
-              </h2>
-              {transcript.map((t, i) => (
-                <article
-                  key={i}
-                  className="bg-surface rounded-lg border border-outline p-space-5 flex flex-col gap-space-2"
-                >
-                  <span className="font-mono text-mono-xs text-primary uppercase tracking-wider">
-                    {t.role === 'user' ? 'YOUR ANSWER' : 'INTERVIEWER'}
-                  </span>
-                  <p className="font-body text-body-sm text-on-surface leading-relaxed">{t.text}</p>
-                </article>
-              ))}
-            </section>
+            <div className="flex flex-col gap-space-6">
+              {(evaluation?.claim_defense_score !== undefined ||
+                evaluation?.gap_handling_score !== undefined ||
+                (evaluation?.verified_strengths?.length ?? 0) > 0 ||
+                (evaluation?.exposed_weaknesses?.length ?? 0) > 0) && (
+                <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="rounded-lg border border-outline bg-surface p-space-5 flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <h2 className="font-title text-title-sm text-obsidian">Verified Strengths</h2>
+                      {typeof evaluation?.claim_defense_score === 'number' && (
+                        <span className="font-mono text-mono-xs text-primary tabular-nums">
+                          Claim defense: {Math.round(evaluation.claim_defense_score)}%
+                        </span>
+                      )}
+                    </div>
+                    <ul className="list-disc list-inside text-[13px] text-on-surface-variant space-y-1">
+                      {(evaluation?.verified_strengths ?? []).map((s, i) => (
+                        <li key={i}>{s}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="rounded-lg border border-outline bg-surface p-space-5 flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <h2 className="font-title text-title-sm text-obsidian">Exposed Weaknesses</h2>
+                      {typeof evaluation?.gap_handling_score === 'number' && (
+                        <span className="font-mono text-mono-xs text-warning tabular-nums">
+                          Gap handling: {Math.round(evaluation.gap_handling_score)}%
+                        </span>
+                      )}
+                    </div>
+                    <ul className="list-disc list-inside text-[13px] text-on-surface-variant space-y-1">
+                      {(evaluation?.exposed_weaknesses ?? []).map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </section>
+              )}
+
+              {(evaluation?.actionable_drills?.length ?? 0) > 0 && (
+                <section className="flex flex-col gap-3">
+                  <h2 className="font-headline text-headline-md text-on-surface">
+                    Actionable Drills
+                  </h2>
+                  {evaluation!.actionable_drills!.map((d, i) => (
+                    <article
+                      key={i}
+                      className="rounded-lg border border-outline bg-surface p-space-5 flex flex-col gap-2"
+                    >
+                      <p className="font-title text-title-sm text-obsidian">{d.question_asked}</p>
+                      <p className="text-[13px] text-error">{d.critique}</p>
+                      <p className="text-[13px] text-primary">
+                        <strong>Stronger framing:</strong> {d.stronger_framing}
+                      </p>
+                    </article>
+                  ))}
+                </section>
+              )}
+
+              <section className="flex flex-col gap-space-4">
+                <h2 className="font-headline text-headline-md text-on-surface">
+                  Transcript Evidence
+                </h2>
+                {transcript.map((t, i) => (
+                  <article
+                    key={i}
+                    className="bg-surface rounded-lg border border-outline p-space-5 flex flex-col gap-space-2"
+                  >
+                    <span className="font-mono text-mono-xs text-primary uppercase tracking-wider">
+                      {t.role === 'user' ? 'YOUR ANSWER' : 'INTERVIEWER'}
+                    </span>
+                    <p className="font-body text-body-sm text-on-surface leading-relaxed">{t.text}</p>
+                  </article>
+                ))}
+              </section>
+            </div>
           )}
         </main>
       ) : (

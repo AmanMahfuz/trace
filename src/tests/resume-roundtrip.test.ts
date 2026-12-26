@@ -87,6 +87,11 @@ describe('ResumeDocument Round-Trip: extraction -> save -> normalize -> PDF -> e
       from: (table: string) => {
         if (table === 'resumes') {
           return {
+            select: () => ({
+              eq: () => ({
+                order: async () => ({ data: [], error: null }),
+              }),
+            }),
             insert: (payload: { content_json: unknown }) => {
               savedContentJson = payload.content_json;
               return {

@@ -5,8 +5,8 @@ export { matchRequirement, matchAll, dedupeRequirements } from './match.ts';
 export { CREDIT, weightOf, scoreEvidence, scoreResume, summarizeChange } from './score.ts';
 export type { ChangeSummary } from './score.ts';
 export { applySuggestions, diffWords } from './apply.ts';
-export { checkSuggestionFacts } from './guard.ts';
-export type { GuardInput, GuardResult, GuardReason } from './guard.ts';
+export { checkSuggestionFacts, checkEnrichmentFacts, checkEnriched } from './guard.ts';
+export type { GuardInput, GuardResult, GuardReason, EnrichmentGuardInput } from './guard.ts';
 export {
   checkResumeTruth,
   checkTailoringTruth,

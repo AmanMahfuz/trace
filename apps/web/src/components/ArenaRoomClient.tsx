@@ -1,10 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
 import { Textarea } from '@/components/ui/FormControls';
 
 const STAGES = ['1. Intro', '2. Resume Deep Dive', '3. Technical', '4. Scenario', '5. Behavioral', '6. Q&A'];
+const MIN_ANSWER_CHARS = 15;
 
 export interface ArenaRoomClientProps {
   applicationId: string;
@@ -12,7 +14,8 @@ export interface ArenaRoomClientProps {
   roleTitle: string;
   persona: 'technical_lead' | 'founder' | 'recruiter';
   initialMode: 'text' | 'voice';
-  durationMinutes: 15 | 30;
+  durationMinutes: 10 | 15 | 30;
+  initialSecondsLeft?: number;
   openingQuestion: string;
   followUpFocus: string[];
   existingSessionId?: string | null;
@@ -45,37 +48,66 @@ export function ArenaRoomClient({
   persona,
   initialMode,
   durationMinutes,
+  initialSecondsLeft,
   openingQuestion,
   followUpFocus,
   existingSessionId = null,
   existingTranscript = [],
 }: ArenaRoomClientProps) {
+  const router = useRouter();
   const personaLabel = PERSONA_LABELS[persona];
   const [messages, setMessages] = useState<Message[]>(() => {
+    const opening: Message = {
+      role: 'interviewer',
+      stage: `${personaLabel.toUpperCase()} • RESUME DEEP DIVE`,
+      text: openingQuestion,
+    };
     if (existingTranscript.length > 0) {
-      return existingTranscript.map((t, i) => ({
+      if (existingTranscript[0]?.role === 'interviewer') {
+        return existingTranscript.map((t, i) => ({
+          role: t.role,
+          stage:
+            i === 0
+              ? `${personaLabel.toUpperCase()} • RESUME DEEP DIVE`
+              : t.role === 'user'
+                ? 'YOU'
+                : `${personaLabel.toUpperCase()} • FOLLOW-UP ${Math.floor(i / 2)}`,
+          text: t.text,
+        }));
+      }
+      const restored = existingTranscript.map((t, i) => ({
         role: t.role,
-        stage: t.role === 'user' ? 'YOU' : `${personaLabel.toUpperCase()} • TURN ${Math.floor(i / 2) + 1}`,
+        stage:
+          t.role === 'user'
+            ? 'YOU'
+            : `${personaLabel.toUpperCase()} • TURN ${Math.floor(i / 2) + 1}`,
         text: t.text,
       }));
+      return [opening, ...restored];
     }
-    return [
-      {
-        role: 'interviewer',
-        stage: `${personaLabel.toUpperCase()} • RESUME DEEP DIVE`,
-        text: openingQuestion,
-      },
-    ];
+    return [opening];
   });
   const [sessionId, setSessionId] = useState<string | null>(existingSessionId);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [startingFresh, setStartingFresh] = useState(false);
   const [voiceMode, setVoiceMode] = useState(initialMode === 'voice');
   const [muted, setMuted] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [secondsLeft, setSecondsLeft] = useState(durationMinutes * 60);
-  const [stageIdx, setStageIdx] = useState(1);
-  const followUpIdxRef = useRef(0);
+  const [secondsLeft, setSecondsLeft] = useState(initialSecondsLeft ?? durationMinutes * 60);
+  const [stageIdx, setStageIdx] = useState(() =>
+    Math.min(
+      STAGES.length - 1,
+      1 + existingTranscript.filter((t) => t.role === 'user').length
+    )
+  );
+  const [ending, setEnding] = useState(false);
+  const [savedToDb, setSavedToDb] = useState(existingTranscript.length > 0);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const userTurnCount = messages.filter((m) => m.role === 'user').length;
+  const trimmedLen = input.trim().length;
+  const isExpired = secondsLeft <= 0;
+  const isAnswerTooShort = !voiceMode && trimmedLen > 0 && trimmedLen < MIN_ANSWER_CHARS;
 
   // Real ticking countdown timer from selected duration
   useEffect(() => {
@@ -111,72 +143,179 @@ export function ArenaRoomClient({
       const res = await fetch('/api/interview/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ applicationId, persona }),
+        body: JSON.stringify({
+          applicationId,
+          persona,
+          mode: voiceMode ? 'voice' : 'text',
+          openingQuestion,
+          durationMinutes,
+        }),
       });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { sessionId?: string; id?: string };
-      const id = data.sessionId ?? data.id ?? null;
-      if (id) setSessionId(id);
+      const data = (await res.json().catch(() => ({}))) as {
+        session_id?: string;
+        sessionId?: string;
+        id?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setApiError(`Start session failed (HTTP ${res.status}): ${data.error || 'Unknown error'}`);
+        return null;
+      }
+      const id = data.session_id ?? data.sessionId ?? data.id ?? null;
+      if (!id) {
+        setApiError('Start session succeeded but returned no sessionId.');
+        return null;
+      }
+      setSessionId(id);
       return id;
-    } catch {
+    } catch (err) {
+      setApiError(`Network error starting session: ${err instanceof Error ? err.message : 'Unknown error'}`);
       return null;
+    }
+  };
+
+  const handleEndAndEvaluate = async () => {
+    setApiError(null);
+    if (!sessionId || userTurnCount < 2) {
+      setApiError(
+        `Answer at least 2 questions before generating your evaluated report (${userTurnCount}/2 answered).`
+      );
+      return;
+    }
+    setEnding(true);
+    try {
+      const res = await fetch('/api/interview/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          applicationId,
+          durationSeconds: Math.max(0, durationMinutes * 60 - secondsLeft),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok && res.status !== 409) {
+        setApiError(
+          `Report generation failed (HTTP ${res.status}): ${data.error || 'Unknown error'}`
+        );
+        setEnding(false);
+        return;
+      }
+      router.push(`/report/${applicationId}`);
+    } catch (err) {
+      setApiError(
+        `Network error generating report: ${err instanceof Error ? err.message : 'Unknown error'}`
+      );
+      setEnding(false);
+    }
+  };
+
+  const handleStartFreshRound = async () => {
+    setApiError(null);
+    setStartingFresh(true);
+    try {
+      const res = await fetch('/api/interview/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          applicationId,
+          persona,
+          mode: 'text',
+          openingQuestion,
+          durationMinutes,
+          forceNew: true,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        sessionId?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.sessionId) {
+        setApiError(
+          `Could not start fresh round (HTTP ${res.status}): ${data.error || 'Unknown error'}`
+        );
+        return;
+      }
+      setSessionId(data.sessionId);
+      setMessages([
+        {
+          role: 'interviewer',
+          stage: `${personaLabel.toUpperCase()} • RESUME DEEP DIVE`,
+          text: openingQuestion,
+        },
+      ]);
+      setSecondsLeft(durationMinutes * 60);
+      setStageIdx(1);
+      setInput('');
+      setSavedToDb(false);
+      setVoiceMode(false);
+    } catch (err) {
+      setApiError(
+        `Network error starting fresh round: ${err instanceof Error ? err.message : 'Unknown error'}`
+      );
+    } finally {
+      setStartingFresh(false);
     }
   };
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = input.trim();
-    if (!text || sending) return;
+    if (isExpired || text.length < MIN_ANSWER_CHARS || sending) return;
 
-    setMessages((prev) => [...prev, { role: 'user', stage: 'YOU', text }]);
-    setInput('');
+    setApiError(null);
     setSending(true);
 
     try {
       const sid = await ensureSession();
-      if (sid) {
-        const res = await fetch('/api/interview/text-turn', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: sid, applicationId, userMessage: text }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { interviewer_reply?: string };
-          if (data.interviewer_reply) {
-            setMessages((prev) => [
-              ...prev,
-              {
-                role: 'interviewer',
-                stage: `${personaLabel.toUpperCase()} • FOLLOW-UP`,
-                text: data.interviewer_reply!,
-              },
-            ]);
-            setStageIdx((s) => Math.min(STAGES.length - 1, s + 1));
-            setSending(false);
-            return;
-          }
-        }
+      if (!sid) {
+        setSending(false);
+        return;
       }
-    } catch {
-      // fall through to grounded local follow-up
+      setMessages((prev) => [...prev, { role: 'user', stage: 'YOU', text }]);
+      setInput('');
+
+      const res = await fetch('/api/interview/text-turn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: sid,
+          applicationId,
+          userMessage: text,
+          openingQuestion,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        reply?: string;
+        interviewer_reply?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setApiError(`Turn failed (HTTP ${res.status}): ${data.error || 'Unknown error'}`);
+        setSending(false);
+        return;
+      }
+      const replyText = data.reply ?? data.interviewer_reply;
+      if (!replyText) {
+        setApiError('Turn succeeded but returned no interviewer reply.');
+        setSending(false);
+        return;
+      }
+      setSavedToDb(true);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'interviewer',
+          stage: `${personaLabel.toUpperCase()} • FOLLOW-UP`,
+          text: replyText,
+        },
+      ]);
+      setStageIdx((s) => Math.min(STAGES.length - 1, s + 1));
+    } catch (err) {
+      setApiError(`Network error sending turn: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    } finally {
+      setSending(false);
     }
-
-    const topic = followUpFocus[followUpIdxRef.current % Math.max(1, followUpFocus.length)];
-    followUpIdxRef.current += 1;
-    const groundedFollowUp = topic
-      ? `Thanks. Connecting that to ${roleTitle} at ${companyName}, how would you approach ${topic} in production—and what trade-offs would you watch first?`
-      : `Thanks. For ${roleTitle} at ${companyName}, what was the hardest technical trade-off in that work, and how would you validate it under heavier load?`;
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        role: 'interviewer',
-        stage: `${personaLabel.toUpperCase()} • DIGGING DEEPER`,
-        text: groundedFollowUp,
-      },
-    ]);
-    setStageIdx((s) => Math.min(STAGES.length - 1, s + 1));
-    setSending(false);
   };
 
   return (
@@ -196,7 +335,7 @@ export function ArenaRoomClient({
           </span>
           <span className="hidden sm:inline-flex items-center gap-1.5 font-caption text-caption-xs text-success">
             <span className="w-1.5 h-1.5 rounded-full bg-success-dot" aria-hidden="true" />
-            {personaLabel}
+            {savedToDb ? 'Transcript Saved' : personaLabel}
           </span>
         </div>
 
@@ -228,12 +367,14 @@ export function ArenaRoomClient({
           >
             {formatClock(secondsLeft)}
           </span>
-          <Link
-            href={`/report/${applicationId}`}
-            className="h-9 px-space-4 rounded-full border border-error/30 bg-surface hover:bg-error-container font-label text-label-sm text-error inline-flex items-center transition-colors duration-state-change"
+          <button
+            type="button"
+            disabled={ending}
+            onClick={() => void handleEndAndEvaluate()}
+            className="h-9 px-space-4 rounded-full border border-error/30 bg-surface hover:bg-error-container font-label text-label-sm text-error inline-flex items-center transition-colors duration-state-change disabled:opacity-50"
           >
-            End &amp; Generate Report
-          </Link>
+            {ending ? 'Generating Report…' : 'End & Generate Report'}
+          </button>
         </div>
       </header>
 
@@ -271,10 +412,48 @@ export function ArenaRoomClient({
       </main>
 
       <footer className="sticky bottom-0 w-full max-w-[820px] mx-auto border-x border-t border-outline bg-surface p-space-4 sm:p-space-6 shrink-0">
+        {apiError && (
+          <p
+            role="alert"
+            className="mb-space-2 rounded-md border border-error/40 bg-error-container px-3 py-2 text-[12px] text-on-error-container"
+          >
+            {apiError}
+          </p>
+        )}
         {voiceError && (
           <p className="mb-space-2 rounded-md border border-warning/40 bg-warning-container/60 px-3 py-1.5 text-[12px] text-on-warning-container">
             {voiceError}
           </p>
+        )}
+        {isExpired && (
+          <div
+            role="status"
+            className="mb-space-3 rounded-lg border border-warning/40 bg-warning-container/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+          >
+            <p className="text-[12.5px] font-medium text-on-warning-container">
+              Time&apos;s up (00:00). Generate your report from this round or start a fresh session.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {sessionId && userTurnCount >= 2 && (
+                <button
+                  type="button"
+                  disabled={ending}
+                  onClick={() => void handleEndAndEvaluate()}
+                  className="h-8 px-3.5 rounded-full bg-primary text-on-primary hover:bg-obsidian font-label text-label-sm disabled:opacity-50"
+                >
+                  {ending ? 'Generating Report…' : 'End & Generate Report'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={startingFresh}
+                onClick={() => void handleStartFreshRound()}
+                className="h-8 px-3.5 rounded-full border border-outline bg-surface text-obsidian hover:bg-surface-subtle font-label text-label-sm disabled:opacity-50"
+              >
+                {startingFresh ? 'Starting…' : 'Start Fresh Round'}
+              </button>
+            </div>
+          </div>
         )}
         <form onSubmit={send} className="flex flex-col gap-space-3">
           {voiceMode ? (
@@ -296,15 +475,27 @@ export function ArenaRoomClient({
               </div>
             </div>
           ) : (
-            <Textarea
-              id="arena-answer-input"
-              name="arenaAnswer"
-              rows={3}
-              placeholder="Explain your architecture, trade-offs, and metrics clearly..."
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              className="resize-none"
-            />
+            <div className="flex flex-col gap-1">
+              <Textarea
+                id="arena-answer-input"
+                name="arenaAnswer"
+                rows={3}
+                disabled={isExpired}
+                placeholder={
+                  isExpired
+                    ? 'Time expired — generate your report or start a fresh round.'
+                    : 'Explain your architecture, trade-offs, and metrics clearly...'
+                }
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                className="resize-none disabled:opacity-60"
+              />
+              {isAnswerTooShort && (
+                <p className="text-[11.5px] text-warning font-medium">
+                  Write at least {MIN_ANSWER_CHARS} characters to submit ({trimmedLen}/{MIN_ANSWER_CHARS})
+                </p>
+              )}
+            </div>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-space-3 pt-space-2 border-t border-outline">
@@ -323,8 +514,9 @@ export function ArenaRoomClient({
               )}
               <button
                 type="button"
+                disabled={isExpired}
                 onClick={toggleVoiceMode}
-                className="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-variant hover:text-obsidian"
+                className="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-variant hover:text-obsidian disabled:opacity-40"
               >
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                   {voiceMode ? 'keyboard' : 'graphic_eq'}
@@ -338,7 +530,7 @@ export function ArenaRoomClient({
 
             <button
               type="submit"
-              disabled={sending || (!voiceMode && !input.trim())}
+              disabled={sending || isExpired || (!voiceMode && trimmedLen < MIN_ANSWER_CHARS)}
               className="h-10 px-space-5 rounded-full bg-obsidian text-on-obsidian hover:bg-primary font-label text-label-sm transition-colors duration-state-change disabled:opacity-40"
             >
               {sending ? 'Sending…' : 'Finish Turn ↵'}

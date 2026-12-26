@@ -1970,7 +1970,7 @@ export function PrepReviewClient({
               </span>
             </Link>
 
-            <h1 className="font-display text-[16px] sm:text-[18px] font-semibold text-[#181C1C] truncate max-w-[300px] sm:max-w-[420px]">
+            <h1 className="font-display text-[16px] sm:text-[18px] font-semibold text-[#181C1C] truncate max-w-[200px] sm:max-w-[420px]">
               {roleTitle}, {companyName}
             </h1>
 
@@ -2339,7 +2339,7 @@ export function PrepReviewClient({
           )}
 
           {/* Left Tabs (Gaps never mixed into Changes) */}
-          <div role="tablist" aria-label="Match review tabs" className="grid grid-cols-4 border-b border-[#BDC9C6]">
+          <div role="tablist" aria-label="Match review tabs" className="grid grid-cols-2 sm:grid-cols-4 border-b border-[#BDC9C6]">
             <button
               type="button"
               role="tab"

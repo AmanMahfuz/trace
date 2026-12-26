@@ -28,24 +28,63 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const formData = await req.formData().catch(() => null);
-    const file = formData?.get('resume');
-    if (!(file instanceof File)) {
-      return NextResponse.json({ error: 'Please select a PDF or DOCX file.' }, { status: 400 });
-    }
+    const contentType = req.headers.get('content-type') || '';
+    let plainText = '';
 
-    if (file.size > 5 * 1024 * 1024) {
-      return NextResponse.json({ error: 'File must be under 5 MB.' }, { status: 400 });
-    }
+    if (contentType.includes('application/json')) {
+      const json = (await req.json().catch(() => null)) as { rawText?: unknown } | null;
+      const rawText = typeof json?.rawText === 'string' ? json.rawText.trim() : '';
+      if (rawText.length < 40) {
+        return NextResponse.json(
+          { error: 'Please paste at least 40 characters about your degree, skills, or projects.' },
+          { status: 400 }
+        );
+      }
+      if (rawText.length > 12000) {
+        return NextResponse.json(
+          { error: 'Pasted text is too long (max 12,000 characters).' },
+          { status: 400 }
+        );
+      }
+      plainText = rawText;
+    } else {
+      const formData = await req.formData().catch(() => null);
+      const rawTextField = formData?.get('rawText');
+      const file = formData?.get('resume');
 
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const plainText = await extractTextFromResumeBuffer(buffer, file.type, file.name);
-
-    if (plainText.trim().length < 40) {
-      return NextResponse.json(
-        { error: 'Could not extract readable text from this file. Please upload a text-based PDF or DOCX.' },
-        { status: 400 }
-      );
+      if (typeof rawTextField === 'string' && rawTextField.trim().length > 0) {
+        const rawText = rawTextField.trim();
+        if (rawText.length < 40) {
+          return NextResponse.json(
+            { error: 'Please paste at least 40 characters about your degree, skills, or projects.' },
+            { status: 400 }
+          );
+        }
+        if (rawText.length > 12000) {
+          return NextResponse.json(
+            { error: 'Pasted text is too long (max 12,000 characters).' },
+            { status: 400 }
+          );
+        }
+        plainText = rawText;
+      } else if (file instanceof File) {
+        if (file.size > 5 * 1024 * 1024) {
+          return NextResponse.json({ error: 'File must be under 5 MB.' }, { status: 400 });
+        }
+        const buffer = Buffer.from(await file.arrayBuffer());
+        plainText = await extractTextFromResumeBuffer(buffer, file.type, file.name);
+        if (plainText.trim().length < 40) {
+          return NextResponse.json(
+            { error: 'Could not extract readable text from this file. Please upload a text-based PDF or DOCX.' },
+            { status: 400 }
+          );
+        }
+      } else {
+        return NextResponse.json(
+          { error: 'Please select a PDF or DOCX file, or paste rough notes.' },
+          { status: 400 }
+        );
+      }
     }
 
     const profile = await extractCandidateIntelligence({

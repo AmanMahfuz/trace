@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applySuggestions,
+  checkEnriched,
+  checkEnrichmentFacts,
   checkSuggestionFacts,
   dedupeRequirements,
   diffWords,
@@ -408,4 +410,67 @@ test('PostgreSQL or MySQL in experience/projects counts as mentioned (never prov
     projects: [],
   };
   assert.equal(matchRequirement(withNoSqlOnly, req('SQL')).grade, 'missing');
+});
+
+test('checkEnrichmentFacts accepts a clean bullet built from user words and tools', () => {
+  const r = checkEnrichmentFacts({
+    candidateLine: 'Built a task tracker API with JWT login and role-based access using Node.js and PostgreSQL.',
+    sourceWords: 'i made a task tracker api with jwt login and role based access for my college team',
+    allowedTools: ['Node.js', 'PostgreSQL'],
+  });
+  assert.deepEqual(r.reasons, []);
+  assert.ok(r.ok);
+});
+
+test('checkEnrichmentFacts rejects invented numbers, tools, stronger ownership, weak openers, markdown, and long lines', () => {
+  assert.ok(
+    checkEnrichmentFacts({
+      candidateLine: 'Built a task API used by 500 students.',
+      sourceWords: 'built a task api for students',
+    }).reasons.includes('new_number')
+  );
+  assert.ok(
+    checkEnrichmentFacts({
+      candidateLine: 'Deployed the API using Docker and Kubernetes.',
+      sourceWords: 'deployed the api on a server',
+      allowedTools: ['Node.js'],
+    }).reasons.includes('new_tool')
+  );
+  assert.ok(
+    checkEnrichmentFacts({
+      candidateLine: 'Led the backend API design for the class project.',
+      sourceWords: 'helped build the backend api for the class project',
+    }).reasons.includes('stronger_ownership')
+  );
+  assert.ok(
+    checkEnrichmentFacts({
+      candidateLine: 'Worked on building the login page.',
+      sourceWords: 'built the login page',
+    }).reasons.includes('weak_opener')
+  );
+  assert.ok(
+    checkEnrichmentFacts({
+      candidateLine: 'Built the **login** page.',
+      sourceWords: 'built the login page',
+    }).reasons.includes('markdown')
+  );
+  assert.ok(
+    checkEnrichmentFacts({
+      candidateLine: 'Built '.padEnd(230, 'a'),
+      sourceWords: 'built an app',
+    }).reasons.includes('length_out_of_range')
+  );
+  assert.ok(
+    checkEnrichmentFacts({
+      candidateLine: 'Built the login page.',
+      sourceWords: 'built the login page',
+      originalBullet: 'Built the login page.',
+    }).reasons.includes('no_change')
+  );
+  assert.ok(
+    checkEnriched({
+      candidateLine: 'Optimized distributed financial ledger throughput.',
+      sourceWords: 'made a todo app',
+    }).reasons.includes('ungrounded')
+  );
 });

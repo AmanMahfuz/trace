@@ -196,7 +196,7 @@ export function NewJobForm({
               {
                 id: 'none' as const,
                 title: 'No resume yet',
-                sub: 'Build in 5 steps',
+                sub: 'Build in Resume Studio',
                 disabled: false,
               },
             ].map((opt) => {

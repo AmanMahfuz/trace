@@ -150,6 +150,14 @@ export async function POST(req: Request) {
       claimToken = claimRow.claim_token as string;
     }
 
+    const transcriptForEval = [...persistedTranscript];
+    while (
+      transcriptForEval.length > 0 &&
+      transcriptForEval[transcriptForEval.length - 1]?.role === 'interviewer'
+    ) {
+      transcriptForEval.pop();
+    }
+
     let evaluation: z.infer<typeof EvaluationSchema>;
     try {
       evaluation = await callAI({
@@ -157,12 +165,12 @@ export async function POST(req: Request) {
         task: 'interview_evaluate',
         schema: EvaluationSchema,
         system:
-          'Evaluate the candidate strictly against their locked resume claims and identified true gaps. Flag any resume bullet the candidate failed to defend convincingly.',
+          'Evaluate the candidate strictly against their locked resume claims and identified true gaps. Flag any resume bullet the candidate failed to defend convincingly. Only evaluate questions the candidate actually answered; do not penalize the candidate for an unanswered final interviewer prompt or topics cut off when the session ended.',
         prompt: JSON.stringify({
           locked_resume: lockedResume,
           job_spec: app.parsed_jd_json,
           true_gaps: trueGaps,
-          interview_transcript: persistedTranscript,
+          interview_transcript: transcriptForEval,
         }),
         temperature: 0.2,
         sensitivity: 'personal',

@@ -267,6 +267,96 @@ describe('Phase 6A: Security, Evaluation Integrity & Contract Repair', () => {
     expect(completeCall?.[1]).not.toHaveProperty('transcript_json');
   });
 
+  it('strips trailing unanswered interviewer prompts before evaluating transcript', async () => {
+    const serverTranscript = [
+      { role: 'interviewer', text: 'Explain your PostgreSQL indexing strategy.' },
+      { role: 'user', text: 'I used EXPLAIN ANALYZE to add composite indexes on hot filter columns.' },
+      { role: 'interviewer', text: 'How did you handle Redis cache stampedes?' },
+      { role: 'user', text: 'We implemented singleflight request coalescing with jittered TTLs.' },
+      { role: 'interviewer', text: 'UNANSWERED TRAILING HANDSHAKE AI PROBE' },
+    ];
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'interview_sessions') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                eq: () => ({
+                  single: async () => ({
+                    data: {
+                      id: SESSION_ID,
+                      application_id: APP_ID,
+                      transcript_json: serverTranscript,
+                      evaluation_json: null,
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === 'applications') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: {
+                    locked_resume_snapshot: { full_name: 'Jordan' },
+                    parsed_jd_json: { role_title: 'Backend Engineer' },
+                    gap_analysis_json: { true_gaps: [] },
+                    prep_plan_json: null,
+                    canonical_profile_id: null,
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      return {};
+    });
+
+    mockRpc
+      .mockResolvedValueOnce({
+        data: [{ claimed: true, claim_token: 'claim-token-2', already_evaluated: false }],
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: true, error: null });
+    mockGenerateContent.mockResolvedValueOnce({
+      text: JSON.stringify({
+        overall_score: 90,
+        claim_defense_score: 92,
+        gap_handling_score: 88,
+        verified_strengths: ['PostgreSQL composite indexing'],
+        exposed_weaknesses: [],
+        actionable_drills: [],
+      }),
+    });
+
+    const res = await evaluatePost(
+      new Request('http://localhost/api/interview/evaluate', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId: SESSION_ID, applicationId: APP_ID }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const callArg = mockGenerateContent.mock.calls[0][0] as {
+      prompt?: string;
+      system?: string;
+      contents?: Array<{ parts: Array<{ text: string }> }>;
+    };
+    const promptInput = callArg.prompt ?? callArg.contents?.[0]?.parts?.[0]?.text ?? '';
+    expect(promptInput).toContain('singleflight request coalescing');
+    expect(promptInput).not.toContain('UNANSWERED TRAILING HANDSHAKE AI PROBE');
+    expect(callArg.system ?? '').toMatch(/do not penalize/i);
+  });
+
   it('C3: POST /api/interview/evaluate rejects cross-user / missing session with 404 and insufficient transcript with 422', async () => {
     mockFrom.mockImplementation((table: string) => {
       if (table === 'interview_sessions') {

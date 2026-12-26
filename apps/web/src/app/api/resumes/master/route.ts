@@ -17,6 +17,7 @@ export async function POST(req: NextRequest) {
       resumeId?: string;
       title?: string;
       content?: MasterResumeContent;
+      setAsMaster?: boolean;
     } | null;
 
     if (!body?.content) {
@@ -29,6 +30,7 @@ export async function POST(req: NextRequest) {
       resumeId: body.resumeId,
       title: body.title || 'Master Resume',
       content: body.content,
+      setAsMaster: typeof body.setAsMaster === 'boolean' ? body.setAsMaster : undefined,
     });
 
     return NextResponse.json({ resumeId, id: resumeId });

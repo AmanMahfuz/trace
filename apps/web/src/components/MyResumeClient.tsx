@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NewJobForm } from '@/components/NewJobForm';
 import { TraceLogo } from '@/components/TraceLogo';
-import { fitResumeToPages } from '@trace/pdf';
 import { Select, TextInput } from '@/components/ui/FormControls';
 import {
   DEFAULT_EXPERIENCED_SECTIONS_ORDER,
@@ -14,10 +13,14 @@ import {
 } from '@/lib/schemas';
 import {
   getSectionStatus,
+  getStudioCompleteness,
+  getTailoringReadiness,
   moveArrayItem,
   SECTION_DEFAULT_LABELS,
+  toMatchCoreResume,
   type BuilderSectionKey,
 } from './resume-builder/sectionHelpers';
+import { checkResumeTruth } from '@trace/match-core';
 import { ProfileEditor, SummaryEditor } from './resume-builder/ProfileSummaryEditors';
 import { ExperienceEditor, ProjectsEditor } from './resume-builder/ExperienceProjectsEditors';
 import { EducationEditor, SkillsEditor } from './resume-builder/EducationSkillsEditors';
@@ -25,6 +28,7 @@ import {
   AchievementsExtraEditor,
   CertificationsEditor,
 } from './resume-builder/CertificationsExtraEditors';
+import { ResumeCopilotDrawer } from './resume-builder/ResumeCopilotDrawer';
 
 interface ResumeRecord {
   id: string;
@@ -33,18 +37,29 @@ interface ResumeRecord {
   content_json?: unknown;
 }
 
-export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
+export function MyResumeClient({
+  resume,
+  isScratchStart = false,
+}: {
+  resume: ResumeRecord;
+  isScratchStart?: boolean;
+}) {
   const initialDoc = useMemo(
     () => normalizeResume(resume.content_json ?? resume.content ?? {}),
     [resume.content, resume.content_json]
   );
 
   const [title, setTitle] = useState(resume.title || 'Base Resume');
-  const [doc, setDoc] = useState<ResumeDocument>(initialDoc);
-  const [past, setPast] = useState<ResumeDocument[]>([]);
-  const [future, setFuture] = useState<ResumeDocument[]>([]);
+  const [history, setHistory] = useState<{
+    doc: ResumeDocument;
+    past: ResumeDocument[];
+    future: ResumeDocument[];
+  }>(() => ({ doc: initialDoc, past: [], future: [] }));
+  const { doc, past, future } = history;
 
-  const [activeSection, setActiveSection] = useState<BuilderSectionKey>('basics');
+  const [activeSection, setActiveSection] = useState<BuilderSectionKey>(
+    isScratchStart ? 'projects' : 'basics'
+  );
   const [renamingSection, setRenamingSection] = useState(false);
   const [dragSection, setDragSection] = useState<string | null>(null);
 
@@ -57,33 +72,55 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
   const [previewTab, setPreviewTab] = useState<'pdf' | 'ats'>('pdf');
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfPageWarning, setPdfPageWarning] = useState<string | null>(null);
+  const copilotEnabled = process.env.NEXT_PUBLIC_ENABLE_COPILOT === 'true';
   const [jdModalOpen, setJdModalOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [jdMissingCard, setJdMissingCard] = useState(false);
+  const [checklistDismissed, setChecklistDismissed] = useState(false);
+  const [truthExpanded, setTruthExpanded] = useState(false);
 
   const isFirstRender = useRef(true);
   const saveTimerRef = useRef<number | null>(null);
+  const lastHistoryPushRef = useRef<number>(0);
   const jdButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const commitDoc = useCallback((next: ResumeDocument) => {
-    setPast((prev) => [...prev.slice(-29), doc]);
-    setFuture([]);
-    setDoc(next);
-  }, [doc]);
+    const now = Date.now();
+    const shouldPush = now - lastHistoryPushRef.current > 800;
+    lastHistoryPushRef.current = now;
+    setHistory((h) => ({
+      doc: next,
+      past: shouldPush ? [...h.past.slice(-29), h.doc] : h.past,
+      future: [],
+    }));
+    setSaveStatus((s) => (s === 'saving' ? s : 'saving'));
+  }, []);
 
   const handleUndo = useCallback(() => {
-    if (past.length === 0) return;
-    const prev = past[past.length - 1];
-    setPast((p) => p.slice(0, -1));
-    setFuture((f) => [doc, ...f.slice(0, 29)]);
-    setDoc(prev);
-  }, [doc, past]);
+    setHistory((h) => {
+      if (h.past.length === 0) return h;
+      const prev = h.past[h.past.length - 1];
+      return {
+        doc: prev,
+        past: h.past.slice(0, -1),
+        future: [h.doc, ...h.future.slice(0, 29)],
+      };
+    });
+    setSaveStatus((s) => (s === 'saving' ? s : 'saving'));
+  }, []);
 
   const handleRedo = useCallback(() => {
-    if (future.length === 0) return;
-    const [next, ...rest] = future;
-    setFuture(rest);
-    setPast((p) => [...p.slice(-29), doc]);
-    setDoc(next);
-  }, [doc, future]);
+    setHistory((h) => {
+      if (h.future.length === 0) return h;
+      const [next, ...rest] = h.future;
+      return {
+        doc: next,
+        past: [...h.past.slice(-29), h.doc],
+        future: rest,
+      };
+    });
+    setSaveStatus((s) => (s === 'saving' ? s : 'saving'));
+  }, []);
 
   // Keyboard Undo/Redo
   useEffect(() => {
@@ -141,7 +178,6 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
       return;
     }
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    setSaveStatus('saving');
     saveTimerRef.current = window.setTimeout(() => {
       void persistToServer(title, doc);
     }, 850);
@@ -155,7 +191,8 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
     let active = true;
     let objectUrl: string | null = null;
     const timer = window.setTimeout(() => {
-      fitResumeToPages(doc, 1)
+      import('@trace/pdf')
+        .then(({ fitResumeToPages }) => fitResumeToPages(doc, 1))
         .then((result) => {
           if (!active) return;
           const blob = new Blob([new Uint8Array(result.pdfBytes)], { type: 'application/pdf' });
@@ -176,7 +213,7 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
         .catch(() => {
           if (active) setPdfUrl(null);
         });
-    }, 350);
+    }, 700);
 
     return () => {
       active = false;
@@ -199,9 +236,31 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
   }, [doc.meta.sectionsOrder]);
 
   const activeInfo = getSectionStatus(doc, activeSection);
+  const completeness = useMemo(() => getStudioCompleteness(doc), [doc]);
+  const readiness = useMemo(() => getTailoringReadiness(doc), [doc]);
+  const truthFlags = useMemo(() => {
+    const flags = checkResumeTruth(toMatchCoreResume(doc));
+    return flags.filter((f) => f.severity === 'critical' || f.severity === 'warning');
+  }, [doc]);
   const isHidden = doc.meta.hiddenSections.includes(activeSection);
   const activeHeading =
     doc.meta.sectionTitles[activeSection]?.trim() || SECTION_DEFAULT_LABELS[activeSection];
+
+  const handleOpenJdMatch = () => {
+    if (!readiness.ready) {
+      setJdMissingCard(true);
+      return;
+    }
+    setJdMissingCard(false);
+    setJdModalOpen(true);
+    if (saveStatus !== 'saved') {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      void persistToServer(title, doc);
+    }
+  };
 
   const toggleHideSection = (key: BuilderSectionKey) => {
     if (key === 'basics') return;
@@ -222,48 +281,60 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
   };
 
   const atsRawText = useMemo(() => {
-    const lines = [
+    const headerLines = [
       (doc.basics.name || 'CANDIDATE').toUpperCase(),
       doc.basics.title,
       [doc.basics.location, doc.basics.email, doc.basics.phone, ...doc.basics.links]
         .filter(Boolean)
         .join(' | '),
-      doc.summary ? `\nSUMMARY\n${doc.summary}` : '',
-      doc.skills.length ? `\nSKILLS\n${doc.skills.join(', ')}` : '',
-      doc.experience.length
-        ? `\nEXPERIENCE\n${doc.experience
-          .map(
-            (e) =>
-              `${[e.role, e.company, e.dates].filter(Boolean).join(' — ')}\n${e.bullets.map((b) => `• ${b}`).join('\n')}`
-          )
-          .join('\n\n')}`
-        : '',
-      doc.projects.length
-        ? `\nPROJECTS\n${doc.projects
-          .map(
-            (p) =>
-              `${p.name}${p.dates ? ` (${p.dates})` : ''}\n${p.bullets.map((b) => `• ${b}`).join('\n')}`
-          )
-          .join('\n\n')}`
-        : '',
-      doc.education.length
-        ? `\nEDUCATION\n${doc.education
-          .map((ed) =>
-            [ed.degree, ed.branch, ed.institution, ed.dates, ed.hideScore ? '' : ed.score]
-              .filter(Boolean)
-              .join(' — ')
-          )
-          .join('\n')}`
-        : '',
-      doc.certifications.length
-        ? `\nCERTIFICATIONS\n${doc.certifications.map((c) => `• ${c}`).join('\n')}`
-        : '',
-      doc.achievements.length
-        ? `\nACHIEVEMENTS\n${doc.achievements.map((a) => `• ${a}`).join('\n')}`
-        : '',
-    ];
-    return lines.filter(Boolean).join('\n');
-  }, [doc]);
+    ].filter(Boolean);
+
+    const sectionBlocks: string[] = [];
+    for (const key of orderedSections) {
+      if (key === 'basics' || doc.meta.hiddenSections.includes(key)) continue;
+      const heading = (doc.meta.sectionTitles[key]?.trim() || SECTION_DEFAULT_LABELS[key]).toUpperCase();
+
+      if (key === 'summary' && doc.summary) {
+        sectionBlocks.push(`\n${heading}\n${doc.summary}`);
+      } else if (key === 'skills' && doc.skills.length) {
+        sectionBlocks.push(`\n${heading}\n${doc.skills.join(', ')}`);
+      } else if (key === 'experience' && doc.experience.length) {
+        sectionBlocks.push(
+          `\n${heading}\n${doc.experience
+            .map(
+              (e) =>
+                `${[e.role, e.company, e.dates].filter(Boolean).join(' — ')}\n${e.bullets.map((b) => `• ${b}`).join('\n')}`
+            )
+            .join('\n\n')}`
+        );
+      } else if (key === 'projects' && doc.projects.length) {
+        sectionBlocks.push(
+          `\n${heading}\n${doc.projects
+            .map(
+              (p) =>
+                `${p.name}${p.dates ? ` (${p.dates})` : ''}\n${p.bullets.map((b) => `• ${b}`).join('\n')}`
+            )
+            .join('\n\n')}`
+        );
+      } else if (key === 'education' && doc.education.length) {
+        sectionBlocks.push(
+          `\n${heading}\n${doc.education
+            .map((ed) =>
+              [ed.degree, ed.branch, ed.institution, ed.dates, ed.hideScore ? '' : ed.score]
+                .filter(Boolean)
+                .join(' — ')
+            )
+            .join('\n')}`
+        );
+      } else if (key === 'certifications' && doc.certifications.length) {
+        sectionBlocks.push(`\n${heading}\n${doc.certifications.map((c) => `• ${c}`).join('\n')}`);
+      } else if (key === 'achievements' && doc.achievements.length) {
+        sectionBlocks.push(`\n${heading}\n${doc.achievements.map((a) => `• ${a}`).join('\n')}`);
+      }
+    }
+
+    return [...headerLines, ...sectionBlocks].join('\n');
+  }, [doc, orderedSections]);
 
   return (
     <div className="min-h-screen w-full flex flex-col bg-surface-subtle text-on-surface font-body">
@@ -282,7 +353,10 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
               type="text"
               aria-label="Resume title"
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setSaveStatus((s) => (s === 'saving' ? s : 'saving'));
+              }}
               className="max-w-[180px]"
             />
             <span className="px-space-2 py-0.5 rounded-full bg-primary-container text-primary font-mono text-[10px] font-semibold shrink-0">
@@ -336,10 +410,22 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
               <span className="material-symbols-outlined text-[15px]">upload_file</span>
               <span>Upload</span>
             </Link>
+            {copilotEnabled && (
+              <button
+                type="button"
+                onClick={() => setCopilotOpen(true)}
+                className="h-8 px-space-3 rounded-full border border-outline bg-surface hover:bg-surface-hover font-label text-label-sm font-semibold text-obsidian inline-flex items-center gap-1"
+              >
+                <span className="material-symbols-outlined text-[15px] text-primary" aria-hidden="true">
+                  auto_awesome
+                </span>
+                <span>Ask AI</span>
+              </button>
+            )}
             <button
               ref={jdButtonRef}
               type="button"
-              onClick={() => setJdModalOpen(true)}
+              onClick={() => void handleOpenJdMatch()}
               className="h-8 px-space-3 rounded-full border border-primary/40 bg-primary-container/50 text-primary hover:bg-primary-container font-label text-label-sm font-semibold inline-flex items-center gap-1"
             >
               <span className="material-symbols-outlined text-[15px]">fact_check</span>
@@ -347,6 +433,8 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
             </button>
             <a
               href={`/api/resumes/${resume.id}/pdf`}
+              target="_blank"
+              rel="noreferrer"
               className="h-8 px-space-4 rounded-full bg-primary text-on-primary hover:bg-obsidian font-label text-label-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
               <span className="material-symbols-outlined text-[16px]">download</span>
@@ -411,6 +499,108 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-space-4 sm:px-space-6 py-space-5 grid grid-cols-1 lg:grid-cols-12 gap-space-5 items-start">
         {/* Left 50%: Active Section Editor */}
         <section className="lg:col-span-6 flex flex-col gap-space-4">
+          {jdMissingCard && !readiness.ready && (
+            <div
+              role="alert"
+              className="rounded-lg border border-warning/50 bg-warning-container/70 px-space-4 py-space-3 flex flex-col gap-2"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="text-[13px] font-semibold text-on-warning-container">
+                  Add these essentials before matching a JD:
+                </p>
+                <button
+                  type="button"
+                  aria-label="Dismiss tailoring requirements"
+                  onClick={() => setJdMissingCard(false)}
+                  className="text-on-warning-container/70 hover:text-on-warning-container text-[16px] leading-none px-1"
+                >
+                  ×
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {readiness.missing.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => setActiveSection(item.section)}
+                    className="px-2.5 py-1 rounded-full bg-surface border border-warning/50 text-[12px] font-medium text-obsidian hover:bg-surface-hover"
+                  >
+                    + {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(isScratchStart || completeness.doneCount < completeness.totalCount) && !checklistDismissed && (
+            <div
+              role="region"
+              aria-label="Starter resume checklist"
+              className="rounded-lg border border-primary/30 bg-primary-container/35 px-space-4 py-space-3 flex flex-col gap-2"
+            >
+              <div className="flex items-start justify-between gap-space-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono text-[10.5px] uppercase tracking-wider text-primary font-semibold">
+                    Starter Checklist · {completeness.doneCount} of {completeness.totalCount} done
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss starter checklist"
+                  onClick={() => setChecklistDismissed(true)}
+                  className="text-on-surface-variant hover:text-obsidian px-1 text-[16px] leading-none"
+                >
+                  ×
+                </button>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-surface overflow-hidden">
+                <div
+                  className="h-full bg-primary transition-all duration-300"
+                  style={{ width: `${Math.round((completeness.doneCount / completeness.totalCount) * 100)}%` }}
+                />
+              </div>
+              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[12px] text-obsidian">
+                {completeness.items.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection(item.section)}
+                      className="flex items-center gap-1.5 text-left hover:text-primary transition-colors"
+                    >
+                      <span className="font-mono text-primary">{item.done ? '[✓]' : '[ ]'}</span>
+                      <span className={item.done ? 'line-through opacity-70' : ''}>{item.label}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {truthFlags.length > 0 && (
+            <div className="rounded-lg border border-warning/40 bg-warning-container/40 px-space-4 py-space-2.5 flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTruthExpanded((v) => !v)}
+                className="flex items-center justify-between text-left text-[12.5px] font-semibold text-on-warning-container"
+              >
+                <span>
+                  Truth check: {truthFlags.length} item{truthFlags.length === 1 ? '' : 's'} to verify (download never blocked)
+                </span>
+                <span className="font-mono text-[11px]">{truthExpanded ? 'Hide' : 'Show'}</span>
+              </button>
+              {truthExpanded && (
+                <ul className="space-y-1 text-[12px] text-on-warning-container pt-1 border-t border-warning/30">
+                  {truthFlags.slice(0, 6).map((f, i) => (
+                    <li key={i}>
+                      <span className="font-mono uppercase text-[10px] mr-1.5">[{f.severity}]</span>
+                      {f.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {saveError && (
             <div className="rounded-lg border border-error/30 bg-error-container px-space-3 py-space-2 text-body-sm text-on-error-container">
               {saveError}
@@ -550,6 +740,7 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
             {activeSection === 'projects' && (
               <ProjectsEditor
                 doc={doc}
+                isScratchStart={isScratchStart}
                 onChange={commitDoc}
                 onDeleteItem={(label, prev) => setDeletedUndo({ label, snapshot: prev })}
               />
@@ -710,6 +901,17 @@ export function MyResumeClient({ resume }: { resume: ResumeRecord }) {
           )}
         </section>
       </main>
+
+      {copilotEnabled && (
+        <ResumeCopilotDrawer
+          open={copilotOpen}
+          onClose={() => setCopilotOpen(false)}
+          doc={doc}
+          onApplyDoc={commitDoc}
+          onUndo={handleUndo}
+          onJumpSection={setActiveSection}
+        />
+      )}
 
       {jdModalOpen && (
         <div className="fixed inset-0 z-50">

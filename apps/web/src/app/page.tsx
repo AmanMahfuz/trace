@@ -139,7 +139,7 @@ export default function HomePage() {
               </div>
 
               {/* Micro Proof Strip */}
-              <div className="grid grid-cols-3 gap-4 pt-6 border-t border-[#EBEFED]">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-6 border-t border-[#EBEFED]">
                 <div className="flex flex-col gap-1">
                   <span className="font-mono text-[20px] sm:text-[24px] font-semibold text-[#181C1C] tabular-nums">
                     0%
@@ -578,7 +578,7 @@ export default function HomePage() {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div className="bg-[#F7FAF8] border border-[#BDC9C6] rounded-lg p-3 flex flex-col gap-1">
                     <span className="font-mono text-[11px] text-[#6E7977]">Columns</span>
                     <span className="text-[13px] font-medium text-[#181C1C]">Single</span>

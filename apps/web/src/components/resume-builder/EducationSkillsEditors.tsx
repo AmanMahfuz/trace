@@ -13,8 +13,24 @@ import {
 } from '@/lib/schemas';
 import { extractResumeMentionedSkills, moveArrayItem } from './sectionHelpers';
 import { Checkbox, DateInput, Select, TextInput } from '@/components/ui/FormControls';
+import { CommaListInput } from './CommaListInput';
 
 const DEGREE_SUGGESTIONS = ['B.Tech', 'BCA', 'MCA', 'B.E.', 'B.Sc', 'M.Tech', 'MBA'];
+
+const QUICK_TAP_SKILLS = [
+  'TypeScript',
+  'JavaScript',
+  'Python',
+  'React',
+  'Next.js',
+  'Node.js',
+  'PostgreSQL',
+  'SQL',
+  'REST APIs',
+  'Git',
+  'Docker',
+  'Playwright',
+];
 
 export function EducationEditor({
   doc,
@@ -226,15 +242,10 @@ export function EducationEditor({
               />
             </div>
 
-            <TextInput
-              type="text"
+            <CommaListInput
               placeholder="Relevant coursework (comma-separated tags)"
-              value={(edu.coursework ?? []).join(', ')}
-              onChange={(e) =>
-                updateEdu(idx, {
-                  coursework: parseSkillInputText(e.target.value),
-                })
-              }
+              values={edu.coursework ?? []}
+              onChangeValues={(coursework) => updateEdu(idx, { coursework })}
             />
           </article>
         ))
@@ -310,6 +321,26 @@ export function SkillsEditor({
   return (
     <div className="flex flex-col gap-space-4">
       <div className="flex flex-col gap-space-2">
+        <div className="flex flex-wrap gap-1.5 pb-1">
+          {QUICK_TAP_SKILLS.map((skill) => {
+            const added = doc.skills.some((s) => s.toLowerCase() === skill.toLowerCase());
+            return (
+              <button
+                key={skill}
+                type="button"
+                onClick={() => (added ? removeSkill(skill) : addSkills([skill]))}
+                className={`px-2.5 py-1 rounded-full text-caption-xs border transition-colors ${
+                  added
+                    ? 'bg-primary text-on-primary border-primary'
+                    : 'bg-surface text-obsidian border-outline hover:border-primary'
+                }`}
+              >
+                {added ? '✓ ' : '+ '}
+                {skill}
+              </button>
+            );
+          })}
+        </div>
         <label className="font-label text-label-sm text-obsidian">
           Add skills (comma, Enter, semicolon, or paste — brackets like{' '}
           <code className="font-mono text-mono-xs">AWS (S3, EC2)</code> stay intact)

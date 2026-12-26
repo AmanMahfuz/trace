@@ -9,25 +9,53 @@ export async function saveMasterResume({
   resumeId,
   title,
   content,
+  setAsMaster,
 }: {
   supabase: SupabaseClient;
   userId: string;
   resumeId?: string;
   title: string;
   content: MasterResumeContent;
+  setAsMaster?: boolean;
 }): Promise<{ resumeId: string }> {
   const doc: ResumeDocument = normalizeResume(content);
 
   let savedId: string;
+  let isMaster = false;
 
   if (resumeId) {
     savedId = resumeId;
+    const { data: existingRow } = await supabase
+      .from('resumes')
+      .select('id, is_default')
+      .eq('id', savedId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    isMaster = setAsMaster === true ? true : Boolean(existingRow?.is_default);
+
+    if (setAsMaster === true) {
+      const { error: clearResumesErr } = await supabase
+        .from('resumes')
+        .update({ is_default: false })
+        .eq('user_id', userId)
+        .neq('id', savedId);
+      if (clearResumesErr) {
+        throw new Error(clearResumesErr.message);
+      }
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      title,
+      content_json: doc,
+    };
+    if (setAsMaster === true) {
+      updatePayload.is_default = true;
+    }
+
     const { error } = await supabase
       .from('resumes')
-      .update({
-        title,
-        content_json: doc,
-      })
+      .update(updatePayload)
       .eq('id', savedId)
       .eq('user_id', userId);
 
@@ -35,12 +63,61 @@ export async function saveMasterResume({
       throw new Error(error.message);
     }
   } else {
+    const { data: existingResumes, error: existingErr } = await supabase
+      .from('resumes')
+      .select('id, title, is_default, created_at')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: true });
+
+    if (existingErr) {
+      throw new Error(existingErr.message);
+    }
+
+    const existing = existingResumes ?? [];
+    isMaster = setAsMaster ?? existing.length === 0;
+
+    // Legacy safety: if user already has resumes but none is flagged is_default,
+    // lock the active canonical profile (or oldest non-tailored resume) as master
+    // before inserting a new scratch copy so /resumes never flips MASTER.
+    if (existing.length > 0 && !isMaster && !existing.some((r) => r.is_default)) {
+      const { data: activeCanonical } = await supabase
+        .from('canonical_profiles')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      const legacyMaster =
+        (activeCanonical?.id ? existing.find((r) => r.id === activeCanonical.id) : undefined) ??
+        existing.find((r) => !(r.title || '').includes('(Tailored)')) ??
+        existing[0];
+
+      if (legacyMaster) {
+        await supabase
+          .from('resumes')
+          .update({ is_default: true })
+          .eq('id', legacyMaster.id)
+          .eq('user_id', userId);
+      }
+    }
+
+    if (isMaster && existing.length > 0) {
+      const { error: clearResumesErr } = await supabase
+        .from('resumes')
+        .update({ is_default: false })
+        .eq('user_id', userId);
+      if (clearResumesErr) {
+        throw new Error(clearResumesErr.message);
+      }
+    }
+
     const { data, error } = await supabase
       .from('resumes')
       .insert({
         user_id: userId,
         title,
         content_json: doc,
+        is_default: isMaster,
       })
       .select('id')
       .single();
@@ -149,14 +226,16 @@ export async function saveMasterResume({
     .filter(Boolean)
     .join('\n');
 
-  const { error: deactivateError } = await supabase
-    .from('canonical_profiles')
-    .update({ is_active: false })
-    .eq('user_id', userId)
-    .neq('id', savedId);
+  if (isMaster) {
+    const { error: deactivateError } = await supabase
+      .from('canonical_profiles')
+      .update({ is_active: false })
+      .eq('user_id', userId)
+      .neq('id', savedId);
 
-  if (deactivateError) {
-    throw new Error(deactivateError.message);
+    if (deactivateError) {
+      throw new Error(deactivateError.message);
+    }
   }
 
   const { error: canonicalError } = await supabase.from('canonical_profiles').upsert(
@@ -166,7 +245,7 @@ export async function saveMasterResume({
       title,
       raw_markdown: rawMarkdownLines,
       parsed_json: profileJson,
-      is_active: true,
+      is_active: isMaster,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' }

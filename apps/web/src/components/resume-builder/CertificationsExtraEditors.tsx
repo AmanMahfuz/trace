@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { parseSkillInputText, type ResumeDocument } from '@/lib/schemas';
 import { moveArrayItem } from './sectionHelpers';
 import { DateInput, Field, Textarea, TextInput } from '@/components/ui/FormControls';
+import { CommaListInput } from './CommaListInput';
 
 export function CertificationsEditor({
   doc,
@@ -259,15 +260,10 @@ export function AchievementsExtraEditor({
 
         {/* Languages */}
         <Field label="Languages">
-          <TextInput
-            type="text"
+          <CommaListInput
             placeholder="English (Fluent), Hindi (Native)"
-            value={extra.languages.join(', ')}
-            onChange={(e) =>
-              updateExtra({
-                languages: parseSkillInputText(e.target.value),
-              })
-            }
+            values={extra.languages}
+            onChangeValues={(languages) => updateExtra({ languages })}
           />
         </Field>
 

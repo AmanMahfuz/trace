@@ -27,11 +27,6 @@ export async function updateSession(request: NextRequest) {
     }
   );
 
-  // Refresh auth token
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
   const protectedPaths = [
     '/onboarding',
     '/dashboard',
@@ -47,6 +42,22 @@ export async function updateSession(request: NextRequest) {
   const isProtectedPath =
     !isGuestAllowedPath &&
     protectedPaths.some((path) => request.nextUrl.pathname.startsWith(path));
+
+  // Skip remote Supabase auth call when no session cookie exists at all.
+  const hasAuthCookie = request.cookies.getAll().some((c) => c.name.startsWith('sb-'));
+  if (!hasAuthCookie) {
+    if (isProtectedPath) {
+      const url = request.nextUrl.clone();
+      url.pathname = '/login';
+      return NextResponse.redirect(url);
+    }
+    return supabaseResponse;
+  }
+
+  // Refresh auth token
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
   if (isProtectedPath && !user) {
     const url = request.nextUrl.clone();

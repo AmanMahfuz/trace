@@ -1,9 +1,61 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { formatShortUrlLabel, type ResumeDocument } from '@/lib/schemas';
 import { Field, Textarea, TextInput } from '@/components/ui/FormControls';
-import { isValidEmailFormat, isValidUrlFormat } from './sectionHelpers';
+import { isValidEmailFormat, isValidUrlFormat, toMatchCoreResume } from './sectionHelpers';
+import { evaluateHeadline, suggestBridgeHeadline } from '@trace/match-core';
+
+function buildHeadlineSuggestions(doc: ResumeDocument): string[] {
+  const matchResume = toMatchCoreResume(doc);
+  const bulletText = [
+    ...doc.experience.flatMap((e) => e.bullets),
+    ...doc.projects.flatMap((p) => [...p.bullets, ...p.tech]),
+  ].join(' \n ');
+
+  const candidates: string[] = [suggestBridgeHeadline(undefined, matchResume)];
+
+  const hasFrontend = /\b(react|next\.?js|ui|interface|front[- ]?end|responsive|tailwind|css)\b/i.test(bulletText);
+  const hasBackend = /\b(api|apis|rest|backend|fastapi|node\.?js|express|django|postgresql|mysql|mongodb|database|supabase|server|python)\b/i.test(bulletText);
+  const hasAi = /\b(llm|gemini|ollama|ai[- ]powered|ai[- ]first|prompt|rag|evaluation)\b/i.test(bulletText);
+  const hasMobile = /\b(react native|android|ios|mobile|flutter|expo)\b/i.test(bulletText);
+
+  if (hasFrontend && hasBackend && hasAi) candidates.push('Full-Stack & AI Developer');
+  if (hasFrontend && hasBackend) candidates.push('Full-Stack Developer');
+  if (hasAi) candidates.push('Applied AI Developer');
+  if (hasBackend) candidates.push('Backend Software Developer');
+  if (hasFrontend) candidates.push('Frontend Developer');
+  if (hasMobile) candidates.push('Mobile App Developer');
+
+  for (const exp of doc.experience) {
+    const role = exp.role.trim();
+    if (role) candidates.push(role);
+  }
+
+  const edu = doc.education[0];
+  if (doc.experience.length === 0 && edu?.degree.trim()) {
+    const studentLabel = [edu.degree.trim(), edu.branch.trim(), 'Student']
+      .filter(Boolean)
+      .join(' ');
+    candidates.push(studentLabel);
+  }
+
+  candidates.push('Software Developer');
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of candidates) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    if (evaluateHeadline(clean, matchResume).tier !== 'safe') continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
 
 export function ProfileEditor({
   doc,
@@ -13,6 +65,12 @@ export function ProfileEditor({
   onChange: (next: ResumeDocument) => void;
 }) {
   const b = doc.basics;
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const headlineEval = useMemo(
+    () => evaluateHeadline(b.title, toMatchCoreResume(doc)),
+    [b.title, doc]
+  );
+  const headlineSuggestions = useMemo(() => buildHeadlineSuggestions(doc), [doc]);
   const updateBasics = (patch: Partial<ResumeDocument['basics']>) => {
     const nextBasics = { ...b, ...patch };
     const links = Array.from(
@@ -49,6 +107,67 @@ export function ProfileEditor({
             onChange={(e) => updateBasics({ title: e.target.value })}
             placeholder="Software Engineer"
           />
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowSuggestions((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-primary/30 bg-primary-container/30 text-[11px] font-medium text-primary hover:bg-primary-container"
+            >
+              {showSuggestions ? 'Hide suggestions' : 'Suggest from my facts'}
+            </button>
+            {b.title.trim() && headlineEval.tier === 'safe' && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-success">
+                ✓ Verified headline
+              </span>
+            )}
+          </div>
+          {showSuggestions && (
+            <div className="mt-1.5 rounded-lg border border-outline bg-surface-subtle p-2 flex flex-col gap-1.5">
+              <span className="text-[10.5px] text-muted">
+                Based on your projects, experience &amp; education:
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {headlineSuggestions.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => {
+                      updateBasics({ title: s });
+                      setShowSuggestions(false);
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-surface border border-primary/35 text-[11.5px] font-medium text-obsidian hover:bg-primary-container/40 hover:text-primary"
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {b.title.trim() && headlineEval.tier === 'blocked' ? (
+            <div className="mt-1 rounded border border-error/40 bg-error-container/50 px-2.5 py-1.5 text-[11.5px] text-on-error-container flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Unproven in your projects/experience: {headlineEval.missingDomains.join(', ')}.
+              </span>
+              <button
+                type="button"
+                onClick={() => updateBasics({ title: headlineEval.suggestedBridge })}
+                className="font-semibold underline shrink-0"
+              >
+                Use suggested: {headlineEval.suggestedBridge}
+              </button>
+            </div>
+          ) : b.title.trim() && headlineEval.tier === 'bridge' ? (
+            <div className="mt-1 rounded border border-warning/40 bg-warning-container/50 px-2.5 py-1.5 text-[11.5px] text-on-warning-container flex flex-wrap items-center justify-between gap-2">
+              <span>{headlineEval.warnings[0]}</span>
+              <button
+                type="button"
+                onClick={() => updateBasics({ title: headlineEval.suggestedBridge })}
+                className="font-semibold underline shrink-0"
+              >
+                Use suggested: {headlineEval.suggestedBridge}
+              </button>
+            </div>
+          ) : null}
         </Field>
 
         <Field
@@ -264,7 +383,7 @@ export function SummaryEditor({
         body: JSON.stringify({
           text: doc.summary.trim(),
           sectionType: 'summary',
-          mode: mode === 'shorten' ? 'ats_clarity' : 'action_impact',
+          mode: mode === 'shorten' ? 'tighten' : 'action_impact',
           techStackContext: doc.skills.slice(0, 6),
         }),
       });

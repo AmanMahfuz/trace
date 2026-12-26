@@ -135,6 +135,7 @@ export const ResumeDocumentSchema = z.object({
         bullets: z.array(z.string()).default([]),
         bulletIds: z.array(z.string()).optional(),
         technologies: z.array(z.string()).default([]),
+        sourceText: z.string().optional(),
       })
     )
     .default([]),
@@ -151,6 +152,7 @@ export const ResumeDocumentSchema = z.object({
         dates: z.string().default(''),
         bullets: z.array(z.string()).default([]),
         bulletIds: z.array(z.string()).optional(),
+        sourceText: z.string().optional(),
       })
     )
     .default([]),
@@ -543,6 +545,7 @@ export function normalizeResume(input: unknown): ResumeDocument {
         bullets: combinedBullets,
         bulletIds,
         technologies: toStringArray(exp.technologies),
+        sourceText: asString(exp.sourceText) || undefined,
       };
     })
     .filter((e) => e.role || e.company || e.dates || e.bullets.length > 0);
@@ -580,6 +583,7 @@ export function normalizeResume(input: unknown): ResumeDocument {
         dates: asString(proj.dates) || asString(proj.link),
         bullets,
         bulletIds,
+        sourceText: asString(proj.sourceText) || undefined,
       };
     })
     .filter((p) => p.name || p.tech.length > 0 || p.dates || p.bullets.length > 0);

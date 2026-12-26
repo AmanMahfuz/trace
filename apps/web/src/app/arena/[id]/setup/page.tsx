@@ -1,247 +1,50 @@
-'use client';
+import { notFound, redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
+import { normalizeResume } from '@/lib/schemas';
+import { ArenaSetupClient } from '@/components/ArenaSetupClient';
 
-import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { useState } from 'react';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export default function InterviewSetupPage() {
-  const params = useParams<{ id: string }>();
-  const appId = params?.id || 'demo-app-1';
+export default async function InterviewSetupPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
 
-  const [persona, setPersona] = useState<'technical_lead' | 'founder' | 'recruiter'>('technical_lead');
-  const [mode, setMode] = useState<'text' | 'voice'>('text');
-  const [length, setLength] = useState<'15' | '30'>('15');
+  if (!UUID_RE.test(id)) {
+    notFound();
+  }
 
-  const personas = [
-    {
-      id: 'technical_lead',
-      title: 'Strict Senior Engineer',
-      desc: 'Probes architecture, edge cases, and vague claims.',
-    },
-    {
-      id: 'founder',
-      title: 'Startup Founder',
-      desc: 'Tests product ownership, speed, and trade-offs.',
-    },
-    {
-      id: 'recruiter',
-      title: 'Friendly HR Screen',
-      desc: 'Checks clarity, background, and role alignment.',
-    },
-  ] as const;
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    redirect('/login');
+  }
+
+  const { data: app, error } = await supabase
+    .from('applications')
+    .select('id, company_name, role_title, locked_resume_snapshot')
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .single();
+
+  if (error || !app) {
+    notFound();
+  }
+
+  const doc = normalizeResume(app.locked_resume_snapshot ?? {});
+  const topProjectName = doc.projects[0]?.name || undefined;
 
   return (
-    <div className="min-h-screen flex flex-col bg-surface-subtle text-on-surface font-body">
-      {/* Focused Top Bar (56px, #FFFFFF, bottom border) */}
-      <header className="w-full min-h-14 py-space-2 bg-surface border-b border-outline px-space-4 sm:px-space-6 flex items-center justify-between gap-space-4 shrink-0">
-        <div className="flex items-center gap-space-3">
-          <Link
-            href={`/prep/${appId}`}
-            className="inline-flex items-center gap-1.5 font-label text-label-md text-on-surface-variant hover:text-on-surface"
-          >
-            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-              arrow_back
-            </span>
-            <span>Back to Prep</span>
-          </Link>
-
-          <div className="w-px h-5 bg-outline hidden sm:block" />
-
-          <span className="hidden sm:inline font-title text-title-sm text-on-surface">
-            Adaptive Mock Interview
-          </span>
-        </div>
-
-        <span className="inline-flex items-center px-space-3 py-space-1 rounded-full bg-surface-subtle border border-outline font-mono text-mono-xs text-on-surface-variant tabular-nums">
-          {length} min • 6 stages
-        </span>
-      </header>
-
-      {/* Architectural Configuration Stage (max-w-840px) */}
-      <main className="flex-1 w-full max-w-[840px] mx-auto border-x border-outline bg-surface flex flex-col divide-y divide-outline">
-        {/* Header */}
-        <section className="p-space-5 sm:p-space-8 bg-surface-subtle flex flex-col gap-space-2">
-          <span className="font-mono text-mono-xs text-primary uppercase tracking-wider">
-            PRE-INTERVIEW CALIBRATION
-          </span>
-          <h1 className="font-display text-display-lg-mobile text-obsidian">
-            Configure your mock interview
-          </h1>
-          <p className="font-body text-body-md text-on-surface-subtle text-pretty max-w-prose">
-            The interviewer adapts dynamically—digging deeper into your claimed bullets and testing missing JD concepts.
-          </p>
-        </section>
-
-        {/* Section 1: Interviewer Style (Hairline-Split Grid) */}
-        <section className="p-space-5 sm:p-space-8 flex flex-col gap-space-3">
-          <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
-            01 / INTERVIEWER STYLE
-          </span>
-          <div
-            role="radiogroup"
-            aria-label="Interviewer Style"
-            className="grid grid-cols-1 md:grid-cols-3 gap-px bg-outline border border-outline"
-          >
-            {personas.map((p) => {
-              const isSelected = persona === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  onClick={() => setPersona(p.id)}
-                  className={`text-left p-space-5 flex flex-col gap-1.5 transition-colors duration-state-change ${
-                    isSelected
-                      ? 'bg-primary-container/30'
-                      : 'bg-surface hover:bg-surface-subtle'
-                  }`}
-                >
-                  <span className="font-title text-title-sm text-obsidian">{p.title}</span>
-                  <span className="font-body text-body-sm text-on-surface-subtle text-pretty">
-                    {p.desc}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Section 2: Format & Duration */}
-        <section className="p-space-5 sm:p-space-8 flex flex-col gap-space-4">
-          <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
-            02 / FORMAT &amp; DURATION
-          </span>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-space-5">
-            <div className="flex flex-col gap-space-2">
-              <span className="font-label text-label-sm text-on-surface-variant">
-                Interaction Mode
-              </span>
-              <div
-                role="tablist"
-                aria-label="Interaction Mode"
-                className="p-space-1 rounded-md border border-outline-strong bg-surface-subtle grid grid-cols-2 gap-space-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'text'}
-                  onClick={() => setMode('text')}
-                  className={`h-9 px-space-2 rounded font-label text-label-sm transition-colors duration-state-change ${
-                    mode === 'text'
-                      ? 'bg-obsidian text-on-obsidian'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Text Sparring (Recommended)
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'voice'}
-                  onClick={() => setMode('voice')}
-                  className={`h-9 px-space-2 rounded font-label text-label-sm transition-colors duration-state-change ${
-                    mode === 'voice'
-                      ? 'bg-obsidian text-on-obsidian'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Live Voice + Mic Check
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-space-2">
-              <span className="font-label text-label-sm text-on-surface-variant">
-                Session Length
-              </span>
-              <div
-                role="tablist"
-                aria-label="Session Length"
-                className="p-space-1 rounded-md border border-outline-strong bg-surface-subtle grid grid-cols-2 gap-space-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={length === '15'}
-                  onClick={() => setLength('15')}
-                  className={`h-9 px-space-2 rounded font-label text-label-sm transition-colors duration-state-change ${
-                    length === '15'
-                      ? 'bg-obsidian text-on-obsidian'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  15 Min Rapid Loop
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={length === '30'}
-                  onClick={() => setLength('30')}
-                  className={`h-9 px-space-2 rounded font-label text-label-sm transition-colors duration-state-change ${
-                    length === '30'
-                      ? 'bg-obsidian text-on-obsidian'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  30 Min Full Loop
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {mode === 'voice' && (
-            <div className="rounded-md border border-outline bg-surface-subtle px-space-4 py-space-3 flex items-center justify-between gap-space-3">
-              <div className="flex items-center gap-space-2">
-                <span className="material-symbols-outlined text-[18px] text-success" aria-hidden="true">
-                  mic
-                </span>
-                <span className="font-body text-body-sm text-obsidian">
-                  Default System Microphone • Input level nominal
-                </span>
-              </div>
-              <span className="px-space-2 py-space-1 rounded-full bg-success-container text-on-success-container font-caption text-caption-xs">
-                Ready
-              </span>
-            </div>
-          )}
-        </section>
-
-        {/* Section 3: Planned Claim-Defense Syllabus */}
-        <section className="p-space-5 sm:p-space-8 bg-surface-subtle flex flex-col gap-space-3">
-          <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
-            03 / HIDDEN AGENDA GENERATED FROM YOUR RESUME &amp; JD GAPS
-          </span>
-
-          <ul className="flex flex-col divide-y divide-outline border border-outline bg-surface">
-            <li className="p-space-4 font-body text-body-md text-obsidian">
-              <span className="font-mono text-mono-xs text-primary mr-space-1">01 / Verify Claim:</span>
-              Architecture &amp; security trade-offs on your primary project bullets
-            </li>
-            <li className="p-space-4 font-body text-body-md text-obsidian">
-              <span className="font-mono text-mono-xs text-primary mr-space-1">02 / Deep Dive:</span>
-              Concurrency, indexing, and error boundaries under real load
-            </li>
-            <li className="p-space-4 font-body text-body-md text-obsidian">
-              <span className="font-mono text-mono-xs text-warning mr-space-1">03 / True Gap Probe:</span>
-              Conceptual reasoning on missing JD stack items without bluffing
-            </li>
-          </ul>
-        </section>
-
-        {/* Bottom Action Row */}
-        <footer className="p-space-5 sm:p-space-8 bg-surface flex items-center justify-end">
-          <Link
-            href={`/arena/${appId}?persona=${persona}&mode=${mode}&length=${length}`}
-            className="h-11 px-space-6 rounded-full bg-primary text-on-primary hover:bg-obsidian font-label text-label-md font-semibold inline-flex items-center gap-space-2 transition-colors duration-state-change"
-          >
-            <span>Enter Interview Room</span>
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              arrow_forward
-            </span>
-          </Link>
-        </footer>
-      </main>
-    </div>
+    <ArenaSetupClient
+      applicationId={app.id}
+      companyName={app.company_name || 'Company'}
+      roleTitle={app.role_title || 'Target Role'}
+      topProjectName={topProjectName}
+    />
   );
 }

@@ -43,10 +43,11 @@ export default async function InterviewRoomPage({
 
   const { data: latestSession } = await supabase
     .from('interview_sessions')
-    .select('id, persona, transcript_json')
+    .select('id, persona, transcript_json, started_at')
     .eq('application_id', app.id)
     .eq('user_id', user.id)
-    .order('created_at', { ascending: false })
+    .is('evaluation_json', null)
+    .order('started_at', { ascending: false })
     .limit(1)
     .maybeSingle();
 
@@ -79,14 +80,32 @@ export default async function InterviewRoomPage({
   const persona: 'technical_lead' | 'founder' | 'recruiter' =
     sp.persona === 'founder' || sp.persona === 'recruiter' ? sp.persona : 'technical_lead';
   const initialMode: 'text' | 'voice' = sp.mode === 'voice' ? 'voice' : 'text';
-  const durationMinutes: 15 | 30 = sp.length === '30' ? 30 : 15;
+  const durationMinutes: 10 | 15 | 30 =
+    sp.length === '10' ? 10 : sp.length === '30' ? 30 : 15;
 
-  const existingTranscript = Array.isArray(latestSession?.transcript_json)
+  const totalSeconds = durationMinutes * 60;
+  let initialSecondsLeft = totalSeconds;
+  if (latestSession?.started_at) {
+    const elapsed = Math.floor((Date.now() - new Date(latestSession.started_at).getTime()) / 1000);
+    if (Number.isFinite(elapsed) && elapsed >= 0) {
+      initialSecondsLeft = Math.max(0, totalSeconds - elapsed);
+    }
+  }
+
+  const existingTranscriptRaw = Array.isArray(latestSession?.transcript_json)
     ? (latestSession.transcript_json as Array<{ role?: string; text?: string }>)
         .filter((t): t is { role: 'user' | 'interviewer'; text: string } =>
           (t.role === 'user' || t.role === 'interviewer') && typeof t.text === 'string'
         )
     : [];
+
+  const existingUserTurns = existingTranscriptRaw.filter((t) => t.role === 'user').length;
+  const shouldDiscardExpired = Boolean(
+    latestSession && initialSecondsLeft === 0 && existingUserTurns < 2
+  );
+  const resumeSession = shouldDiscardExpired ? null : latestSession;
+  const effectiveSecondsLeft = shouldDiscardExpired ? totalSeconds : initialSecondsLeft;
+  const existingTranscript = shouldDiscardExpired ? [] : existingTranscriptRaw;
 
   return (
     <ArenaRoomClient
@@ -96,9 +115,10 @@ export default async function InterviewRoomPage({
       persona={persona}
       initialMode={initialMode}
       durationMinutes={durationMinutes}
+      initialSecondsLeft={effectiveSecondsLeft}
       openingQuestion={openingQuestion}
       followUpFocus={missingSkills.slice(0, 5)}
-      existingSessionId={latestSession?.id ?? null}
+      existingSessionId={resumeSession?.id ?? null}
       existingTranscript={existingTranscript}
     />
   );

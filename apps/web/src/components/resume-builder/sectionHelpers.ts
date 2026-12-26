@@ -1,4 +1,10 @@
-import type { ResumeDocument } from '@/lib/schemas';
+import {
+  categorizeSkills,
+  normalizeSkillEntry,
+  type ResumeDocument,
+  type SkillCategoryKey,
+} from '@/lib/schemas';
+import type { ResumeLike } from '@trace/match-core';
 
 export type BuilderSectionKey =
   | 'basics'
@@ -192,4 +198,120 @@ export function moveArrayItem<T>(arr: T[], fromIdx: number, toIdx: number): T[] 
   const [item] = copy.splice(fromIdx, 1);
   copy.splice(toIdx, 0, item);
   return copy;
+}
+
+export function toMatchCoreResume(doc: ResumeDocument): ResumeLike {
+  return {
+    summary: doc.summary,
+    skills: doc.skills,
+    experience: doc.experience.map((e) => ({
+      role: e.role,
+      company: e.company,
+      dates: e.dates,
+      bullets: e.bullets,
+    })),
+    projects: doc.projects.map((p) => ({
+      name: p.name,
+      tech: p.tech,
+      dates: p.dates,
+      bullets: p.bullets,
+    })),
+  };
+}
+
+export function getTailoringReadiness(doc: ResumeDocument): {
+  ready: boolean;
+  missing: Array<{ label: string; section: BuilderSectionKey }>;
+} {
+  const missing: Array<{ label: string; section: BuilderSectionKey }> = [];
+
+  if (!doc.basics.name.trim()) {
+    missing.push({ label: 'Full name', section: 'basics' });
+  }
+  if (!doc.basics.email.trim() || !isValidEmailFormat(doc.basics.email)) {
+    missing.push({ label: 'Valid email', section: 'basics' });
+  }
+  if (!doc.basics.phone.trim()) {
+    missing.push({ label: 'Phone number', section: 'basics' });
+  }
+  if (!doc.education.some((e) => e.degree.trim() && e.institution.trim())) {
+    missing.push({ label: 'Education (degree & college)', section: 'education' });
+  }
+  const hasProjectBullet = doc.projects.some(
+    (p) => p.name.trim() && p.bullets.some((b) => b.trim().length > 0)
+  );
+  const hasExpBullet = doc.experience.some(
+    (e) => (e.role.trim() || e.company.trim()) && e.bullets.some((b) => b.trim().length > 0)
+  );
+  if (!hasProjectBullet && !hasExpBullet) {
+    missing.push({ label: 'At least 1 project or experience bullet', section: 'projects' });
+  }
+
+  return { ready: missing.length === 0, missing };
+}
+
+export function getStudioCompleteness(doc: ResumeDocument): {
+  doneCount: number;
+  totalCount: number;
+  items: Array<{ id: string; label: string; done: boolean; section: BuilderSectionKey }>;
+} {
+  const hasBasics =
+    Boolean(doc.basics.name.trim()) &&
+    Boolean(doc.basics.email.trim()) &&
+    isValidEmailFormat(doc.basics.email) &&
+    Boolean(doc.basics.phone.trim());
+  const hasHeadlineOrLink =
+    Boolean(doc.basics.title.trim()) ||
+    Boolean(doc.basics.linkedin.trim()) ||
+    Boolean(doc.basics.github.trim()) ||
+    Boolean(doc.basics.portfolio.trim());
+  const hasEdu = doc.education.some((e) => e.degree.trim() && e.institution.trim());
+  const hasProjectOrExp =
+    doc.projects.some((p) => p.name.trim() && p.bullets.some((b) => b.trim())) ||
+    doc.experience.some((e) => (e.role.trim() || e.company.trim()) && e.bullets.some((b) => b.trim()));
+  const hasSkills = doc.skills.length >= 3;
+  const hasSummary = doc.summary.trim().length >= 20;
+
+  const items: Array<{ id: string; label: string; done: boolean; section: BuilderSectionKey }> = [
+    { id: 'basics', label: 'Profile basics (name, email, phone)', done: hasBasics, section: 'basics' },
+    { id: 'links', label: 'Headline or links added', done: hasHeadlineOrLink, section: 'basics' },
+    { id: 'education', label: 'Education added', done: hasEdu, section: 'education' },
+    { id: 'projects', label: 'At least 1 Project or Experience', done: hasProjectOrExp, section: 'projects' },
+    { id: 'skills', label: '3+ Skills listed', done: hasSkills, section: 'skills' },
+    { id: 'summary', label: 'Summary ready', done: hasSummary, section: 'summary' },
+  ];
+
+  return {
+    doneCount: items.filter((i) => i.done).length,
+    totalCount: items.length,
+    items,
+  };
+}
+
+export function mergeToolsIntoSkills(
+  doc: ResumeDocument,
+  rawTools: string[]
+): Pick<ResumeDocument, 'skills' | 'skillGroups'> {
+  const groups = categorizeSkills(doc.skills, doc.skillGroups);
+  const nextSkills = [...doc.skills];
+  const nextGroups: Record<SkillCategoryKey, string[]> = {
+    languages: [...groups.languages],
+    frameworks: [...groups.frameworks],
+    databases: [...groups.databases],
+    ai: [...groups.ai],
+    tools: [...groups.tools],
+    other: [...groups.other],
+  };
+
+  for (const token of rawTools) {
+    const trimmed = token.trim();
+    if (!trimmed) continue;
+    const { skill, category } = normalizeSkillEntry(trimmed);
+    if (!skill) continue;
+    if (nextSkills.some((s) => s.toLowerCase() === skill.toLowerCase())) continue;
+    nextSkills.push(skill);
+    nextGroups[category].push(skill);
+  }
+
+  return { skills: nextSkills, skillGroups: nextGroups };
 }

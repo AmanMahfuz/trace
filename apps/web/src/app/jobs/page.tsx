@@ -37,14 +37,15 @@ export default async function JobsPage() {
         .select('id, title, parsed_json, is_active')
         .eq('user_id', user.id)
         .order('updated_at', { ascending: false })
-        .limit(20),
+        .limit(15),
       supabase
         .from('resume_diffs')
         .select(
           'id, application_id, section_path, original_text, proposed_text, reasoning, approval_status, hallucination_flag'
         )
         .eq('user_id', user.id)
-        .order('created_at', { ascending: true }),
+        .order('created_at', { ascending: true })
+        .limit(200),
     ]);
 
   const apps = applications ?? [];

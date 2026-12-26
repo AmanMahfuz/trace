@@ -35,14 +35,21 @@ export default async function ReportPage({
     notFound();
   }
 
-  const { data: latestSession } = await supabase
+  const { data: sessions } = await supabase
     .from('interview_sessions')
-    .select('id, persona, transcript_json, evaluation_json')
+    .select('id, persona, transcript_json, evaluation_json, started_at')
     .eq('application_id', app.id)
     .eq('user_id', user.id)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .order('started_at', { ascending: false })
+    .limit(10);
+
+  const latestSession =
+    (sessions ?? []).find((s) => s.evaluation_json !== null) ??
+    (sessions ?? []).find(
+      (s) => Array.isArray(s.transcript_json) && s.transcript_json.length > 0
+    ) ??
+    (sessions ?? [])[0] ??
+    null;
 
   const gap = (app.gap_analysis_json ?? {}) as {
     true_gaps?: string[];
@@ -72,6 +79,15 @@ export default async function ReportPage({
     latestSession?.evaluation_json && typeof latestSession.evaluation_json === 'object'
       ? (latestSession.evaluation_json as {
           overall_score?: number;
+          claim_defense_score?: number;
+          gap_handling_score?: number;
+          verified_strengths?: string[];
+          exposed_weaknesses?: string[];
+          actionable_drills?: Array<{
+            question_asked: string;
+            critique: string;
+            stronger_framing: string;
+          }>;
           recommendation?: string;
           strengths?: string[];
           gaps?: string[];

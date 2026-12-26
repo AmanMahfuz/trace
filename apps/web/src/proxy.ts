@@ -9,11 +9,12 @@ export const config = {
   matcher: [
     /*
      * Match all request paths except for:
+     * - api/ (API routes authenticate directly via createClient(req))
      * - _next/static (static files)
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
      * - public files with extensions (e.g. .svg, .png, .jpg)
      */
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!api/|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 };

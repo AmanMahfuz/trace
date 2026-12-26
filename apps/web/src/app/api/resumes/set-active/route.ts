@@ -18,38 +18,42 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { id, sourceTable } = SetActiveSchema.parse(await req.json());
+    const { id } = SetActiveSchema.parse(await req.json());
+    const now = new Date().toISOString();
 
-    if (sourceTable === 'canonical_profiles') {
-      await supabase
-        .from('canonical_profiles')
-        .update({ is_active: false })
-        .eq('user_id', user.id);
+    // Always sync both tables so resumes.is_default and canonical_profiles.is_active never drift.
+    const { error: clearCanonErr } = await supabase
+      .from('canonical_profiles')
+      .update({ is_active: false })
+      .eq('user_id', user.id);
+    if (clearCanonErr) {
+      return NextResponse.json({ error: clearCanonErr.message }, { status: 500 });
+    }
 
-      const { error } = await supabase
-        .from('canonical_profiles')
-        .update({ is_active: true, updated_at: new Date().toISOString() })
-        .eq('id', id)
-        .eq('user_id', user.id);
+    const { error: setCanonErr } = await supabase
+      .from('canonical_profiles')
+      .update({ is_active: true, updated_at: now })
+      .eq('id', id)
+      .eq('user_id', user.id);
+    if (setCanonErr) {
+      return NextResponse.json({ error: setCanonErr.message }, { status: 500 });
+    }
 
-      if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
-      }
-    } else {
-      await supabase
-        .from('resumes')
-        .update({ is_default: false })
-        .eq('user_id', user.id);
+    const { error: clearResErr } = await supabase
+      .from('resumes')
+      .update({ is_default: false })
+      .eq('user_id', user.id);
+    if (clearResErr) {
+      return NextResponse.json({ error: clearResErr.message }, { status: 500 });
+    }
 
-      const { error } = await supabase
-        .from('resumes')
-        .update({ is_default: true, updated_at: new Date().toISOString() })
-        .eq('id', id)
-        .eq('user_id', user.id);
-
-      if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
-      }
+    const { error: setResErr } = await supabase
+      .from('resumes')
+      .update({ is_default: true, updated_at: now })
+      .eq('id', id)
+      .eq('user_id', user.id);
+    if (setResErr) {
+      return NextResponse.json({ error: setResErr.message }, { status: 500 });
     }
 
     return NextResponse.json({ ok: true });

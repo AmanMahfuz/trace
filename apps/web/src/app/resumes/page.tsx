@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { AppShell } from '@/components/AppShell';
 import { AddJobModalButton } from '@/components/AddJobModalButton';
 import { DeleteEntityButton } from '@/components/DeleteEntityButton';
+import { SetMasterResumeButton } from '@/components/SetMasterResumeButton';
 import { computeApplicationCoverage, type SavedDiffCoverageInput } from '@/lib/schemas';
 
 function formatShortDate(iso?: string | null): string {
@@ -50,12 +51,14 @@ export default async function ResumesPage() {
           'id, application_id, section_path, original_text, proposed_text, reasoning, approval_status, hallucination_flag'
         )
         .eq('user_id', user.id)
-        .order('created_at', { ascending: true }),
+        .order('created_at', { ascending: true })
+        .limit(200),
       supabase
         .from('canonical_profiles')
         .select('id, parsed_json')
         .eq('user_id', user.id)
-        .order('created_at', { ascending: true }),
+        .order('created_at', { ascending: true })
+        .limit(15),
     ]);
 
   const savedResumes = resumes ?? [];
@@ -294,6 +297,7 @@ export default async function ResumesPage() {
                         >
                           PDF
                         </a>
+                        {!isTailoredCopy && <SetMasterResumeButton resumeId={r.id} />}
                       </div>
                       <DeleteEntityButton
                         endpoint={`/api/resumes/${r.id}`}

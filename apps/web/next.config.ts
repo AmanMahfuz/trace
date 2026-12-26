@@ -15,6 +15,12 @@ if (fs.existsSync(rootEnvPath)) {
 const nextConfig: NextConfig = {
   experimental: {
     agentUpgrade: "security",
+    optimizePackageImports: [
+      "lucide-react",
+      "framer-motion",
+      "@trace/match-core",
+      "@trace/shared",
+    ],
   },
   turbopack: {
     rules: {

@@ -52,11 +52,13 @@ export default async function InterviewsPage() {
         .select(
           'id, application_id, section_path, original_text, proposed_text, reasoning, approval_status, hallucination_flag'
         )
-        .eq('user_id', user.id),
+        .eq('user_id', user.id)
+        .limit(200),
       supabase
         .from('canonical_profiles')
         .select('id, parsed_json')
-        .eq('user_id', user.id),
+        .eq('user_id', user.id)
+        .limit(15),
     ]);
 
   const apps = applications ?? [];
