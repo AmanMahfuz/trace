@@ -6,6 +6,7 @@ import {
   extractCandidateIntelligence,
   extractTextFromResumeBuffer,
 } from '@/lib/intelligence/candidate';
+import { reconcileExtractedEducation } from '@trace/shared';
 
 export const maxDuration = 60;
 
@@ -91,7 +92,16 @@ export async function POST(req: NextRequest) {
       resumeText: plainText,
       userId: user.id,
     });
-    return NextResponse.json({ profile });
+    const safeEducation = reconcileExtractedEducation(
+      plainText,
+      Array.isArray(profile.education) ? profile.education : []
+    );
+    return NextResponse.json({
+      profile: {
+        ...profile,
+        education: safeEducation,
+      },
+    });
   } catch (err) {
     if (err instanceof CandidateExtractionError) {
       return NextResponse.json({ error: err.message }, { status: 422 });

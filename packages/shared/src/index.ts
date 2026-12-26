@@ -6,4 +6,5 @@ export * from './requirement-matcher';
 export * from './match-pipeline';
 export * from './skill-catalog';
 export * from './truth-alternatives';
+export * from './education-parser';
 export { AutopsyRequestSchema } from './autopsy';

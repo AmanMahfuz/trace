@@ -180,4 +180,186 @@ describe('Actionable AI hardening guards', () => {
     );
     expect(missingRes.status).toBe(404);
   });
+
+  it('copilot adds B.Sc Mathematics from MG University verbatim with skippable questions and app-written copy', async () => {
+    process.env.ENABLE_COPILOT = 'true';
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+
+    const res = await POST(
+      new Request('http://localhost/api/resumes/copilot', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'I have a BSc in Mathematics from MG University',
+          resumeContext: { skills: [], experience: [], projects: [], education: [] },
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockCallAI).not.toHaveBeenCalled();
+    const json = await res.json();
+    expect(json.statusMessage).toBe("Here's a card to review.");
+    expect(json.statusMessage).not.toMatch(/\b(noted|added|saved|updated)\b/i);
+    expect(json.patches).toHaveLength(1);
+    expect(json.patches[0].action).toBe('add_education');
+    expect(json.patches[0].payload).toMatchObject({
+      degree: 'B.Sc',
+      branch: 'Mathematics',
+      institution: 'MG University',
+      dates: '',
+      score: '',
+      datesMissing: true,
+    });
+    expect(json.patches[0].source_quote).toContain('MG University');
+    expect(json.followUpQuestions).toEqual([
+      'Which college?',
+      'When did you finish, or when will you?',
+    ]);
+  });
+
+  it('copilot updates existing matching education entry with only user numbers', async () => {
+    process.env.ENABLE_COPILOT = 'true';
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+
+    const res = await POST(
+      new Request('http://localhost/api/resumes/copilot', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'I finished in 2021 with 8.1 CGPA',
+          resumeContext: {
+            skills: [],
+            experience: [],
+            projects: [],
+            education: [
+              {
+                degree: 'B.Sc',
+                branch: 'Mathematics',
+                institution: 'MG University',
+                university: 'MG University',
+                dates: '',
+                score: '',
+                scoreType: 'CGPA',
+              },
+            ],
+          },
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.statusMessage).toBe("Here's a card to review.");
+    expect(json.patches).toHaveLength(1);
+    expect(json.patches[0].action).toBe('update_education');
+    expect(json.patches[0].payload).toMatchObject({
+      targetIndex: 0,
+      degree: 'B.Sc',
+      dates: '2021',
+      score: '8.1',
+      scoreType: 'CGPA',
+      datesMissing: false,
+    });
+  });
+
+  it('copilot asks questions and adds nothing for vague degree at Harvard', async () => {
+    process.env.ENABLE_COPILOT = 'true';
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+
+    const res = await POST(
+      new Request('http://localhost/api/resumes/copilot', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'Add a degree at Harvard',
+          resumeContext: { skills: [], experience: [], projects: [], education: [] },
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.patches).toEqual([]);
+    expect(json.followUpQuestions.length).toBeGreaterThanOrEqual(1);
+    expect(json.statusMessage).toBe('');
+  });
+
+  it('copilot asks where Docker was used instead of adding unproven skill', async () => {
+    process.env.ENABLE_COPILOT = 'true';
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+
+    const res = await POST(
+      new Request('http://localhost/api/resumes/copilot', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'Add Docker to my skills',
+          resumeContext: { skills: [], experience: [], projects: [], education: [] },
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockCallAI).not.toHaveBeenCalled();
+    const json = await res.json();
+    expect(json.patches).toEqual([]);
+    expect(json.followUpQuestions[0]).toMatch(/where have you used docker/i);
+    expect(json.statusMessage).toBe('');
+  });
+
+  it('copilot shows plain message when AI is unavailable', async () => {
+    process.env.ENABLE_COPILOT = 'true';
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+    mockCallAI.mockRejectedValueOnce(new Error('AI disabled'));
+
+    const res = await POST(
+      new Request('http://localhost/api/resumes/copilot', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'Help me tighten my summary based on what I have built',
+          resumeContext: {
+            summary: 'Software builder working on web tools.',
+            skills: ['Python'],
+            experience: [],
+            projects: [],
+            education: [],
+          },
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.patches).toEqual([]);
+    expect(json.aiUnavailable).toBe(true);
+    expect(json.statusMessage).toMatch(/temporarily unavailable/i);
+  });
+
+  it('reconcileExtractedEducation keeps MG University verbatim and parses messy brain-dump education', async () => {
+    const { reconcileExtractedEducation, parseEducationFromText } = await import('@trace/shared');
+
+    const reverted = reconcileExtractedEducation(
+      'education also in mg university 2018 to 2021 bsc in maths',
+      [
+        {
+          institution: 'Mahatma Gandhi University',
+          degree: 'BSc',
+          branch: 'Mathematics',
+          dates: '2018 – 2021',
+          score: '8.9', // invented, not in rawText!
+        },
+      ]
+    );
+    expect(reverted[0].institution).toBe('MG University');
+    expect(reverted[0].degree).toBe('B.Sc');
+    expect(reverted[0].dates).toBe('2018 – 2021');
+    expect(reverted[0].score).toBeNull();
+
+    const parsedMessy = parseEducationFromText(
+      'education also in mg university 2018 to 2021 bsc in maths'
+    );
+    expect(parsedMessy).toMatchObject({
+      degree: 'B.Sc',
+      branch: 'Mathematics',
+      institution: 'MG University',
+      dates: '2018 – 2021',
+    });
+  });
 });
