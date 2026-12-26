@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  applyAcceptedTailoring,
   applySuggestions,
+  buildResumeView,
   diffResumes,
   matchAll,
   normalizeResume,
@@ -448,5 +450,63 @@ describe('Match Pipeline Defect Fixes (1-9)', () => {
     expect(res.applied).toEqual(['s-applied']);
     expect(res.alreadyApplied).toEqual(['s-already']);
     expect(res.stale).toEqual(['s-stale']);
+  });
+
+  it('10. applyAcceptedTailoring auto-adds confirmed gap skills to skills and skillGroups without duplicates or soft skills', () => {
+    const snap = normalizeResume({
+      skills: ['TypeScript', 'React'],
+      projects: [
+        {
+          id: 'proj-0',
+          name: 'Trace',
+          tech: ['Next.js'],
+          bullets: ['Built the tailoring UI.'],
+        },
+      ],
+    });
+
+    const baseDiffs = [
+      {
+        id: 'gap-docker',
+        section_path: 'projects[0]',
+        original_text: '(New verified bullet)',
+        proposed_text: 'Containerized the Trace service using Docker.',
+        reasoning: 'Candidate-verified evidence for Docker',
+        approval_status: 'accepted' as const,
+      },
+      {
+        id: 'gap-docker-dup',
+        section_path: 'projects[0]',
+        original_text: '(New verified bullet)',
+        proposed_text: 'Deployed Docker images locally.',
+        reasoning: 'Candidate-verified evidence for docker',
+        approval_status: 'accepted' as const,
+      },
+      {
+        id: 'gap-soft',
+        section_path: 'projects[0]',
+        original_text: '(New verified bullet)',
+        proposed_text: 'Practiced clear communication with teammates.',
+        reasoning: 'Candidate-verified evidence for communication',
+        approval_status: 'accepted' as const,
+      },
+    ];
+
+    const res = applyAcceptedTailoring(snap, baseDiffs);
+    expect(res.tailored.skills).toContain('Docker');
+    expect(res.tailored.skills.filter((s) => s.toLowerCase() === 'docker')).toHaveLength(1);
+    expect(res.tailored.skillGroups.tools).toContain('Docker');
+    expect(res.tailored.skills.map((s) => s.toLowerCase())).not.toContain('communication');
+
+    const view = buildResumeView(res.tailored);
+    const skillsSection = view.sections.find((sec) => sec.kind === 'skills');
+    expect(skillsSection).toBeTruthy();
+    if (skillsSection && skillsSection.kind === 'skills') {
+      expect(skillsSection.flatSkills.map((s) => s.name)).toContain('Docker');
+    }
+
+    // Respects hiddenSkillIds even for confirmed gap skills
+    const hiddenRes = applyAcceptedTailoring(snap, baseDiffs, null, ['Docker']);
+    expect(hiddenRes.tailored.skills.map((s) => s.toLowerCase())).not.toContain('docker');
   });
 });

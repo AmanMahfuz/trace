@@ -72,7 +72,7 @@ export function MyResumeClient({
   const [previewTab, setPreviewTab] = useState<'pdf' | 'ats'>('pdf');
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfPageWarning, setPdfPageWarning] = useState<string | null>(null);
-  const copilotEnabled = process.env.NEXT_PUBLIC_ENABLE_COPILOT === 'true';
+  const copilotEnabled = process.env.NEXT_PUBLIC_ENABLE_COPILOT !== 'false';
   const [jdModalOpen, setJdModalOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [jdMissingCard, setJdMissingCard] = useState(false);

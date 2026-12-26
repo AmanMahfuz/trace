@@ -156,7 +156,7 @@ export function InteractiveA4Preview({
   const changedSet = changedTargetIds ?? new Set<string>();
 
   return (
-    <div className="w-full bg-white border border-[#BDC9C6] shadow-paper rounded-md px-7 py-8 sm:px-9 sm:py-10 text-[#181C1C] text-[12px] leading-[1.45] flex flex-col gap-4">
+    <div className="w-full min-w-0 overflow-hidden bg-white border border-[#BDC9C6] shadow-paper rounded-md px-7 py-8 sm:px-9 sm:py-10 text-[#181C1C] text-[12px] leading-[1.45] flex flex-col gap-4">
       {/* Header */}
       <div className="border-b border-[#BDC9C6] pb-3 text-center">
         <h2
@@ -384,7 +384,7 @@ export function InteractiveA4Preview({
                         hoveredTargetId === exp.id ? 'resume-line is-linked' : ''
                       }`}
                     >
-                      <div className="font-semibold text-[12px] text-[#181C1C]">
+                      <div className="min-w-0 break-words font-semibold text-[12px] text-[#181C1C]">
                         {exp.headerLeft}
                       </div>
                       {exp.dates && (
@@ -460,7 +460,7 @@ export function InteractiveA4Preview({
                         hoveredTargetId === proj.id ? 'resume-line is-linked' : ''
                       }`}
                     >
-                      <div className="font-semibold text-[12px] text-[#181C1C]">
+                      <div className="min-w-0 break-words font-semibold text-[12px] text-[#181C1C]">
                         {renderRichTailoredText(proj.headerLeft, {
                           highlightTerm,
                           emphasisKeywords,

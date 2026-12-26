@@ -1455,6 +1455,42 @@ export function applyAcceptedTailoring(
     }
   }
 
+  // Merge confirmed gap-evidence skills into tailored.skills and tailored.skillGroups
+  // (runs after reorderPlan so permutation checks pass, and before hiddenSkillIds so hides work)
+  for (const s of orderedSuggestions) {
+    const isGapEvidence =
+      s.type === 'missing_skill' ||
+      /^Candidate-verified evidence for\s+(.+)$/i.test(s.reason ?? '');
+    if (!isGapEvidence) continue;
+    const rawConfirmed = (s.reason ?? '')
+      .match(/^Candidate-verified evidence for\s+(.+?)\.?$/i)?.[1]
+      ?.trim();
+    if (!rawConfirmed || isGenericSkillPhrase(rawConfirmed) || isSoftSkillRequirement(rawConfirmed)) {
+      continue;
+    }
+    const { skill: canonicalSkill, category } = normalizeSkillEntry(rawConfirmed);
+    const canonLower = canonicalSkill.toLowerCase();
+    const alreadyPresent = tailored.skills.some((existing) => {
+      const exTrim = existing.trim().toLowerCase();
+      if (exTrim === canonLower) return true;
+      return normalizeSkillEntry(existing).skill.toLowerCase() === canonLower;
+    });
+    if (!alreadyPresent) {
+      tailored.skills.push(canonicalSkill);
+    }
+    if (tailored.skillGroups) {
+      const bucket = tailored.skillGroups[category] ?? [];
+      const inBucket = bucket.some((existing) => {
+        const exTrim = existing.trim().toLowerCase();
+        if (exTrim === canonLower) return true;
+        return normalizeSkillEntry(existing).skill.toLowerCase() === canonLower;
+      });
+      if (!inBucket) {
+        tailored.skillGroups[category] = [...bucket, canonicalSkill];
+      }
+    }
+  }
+
   // Apply application-scoped hidden/trimmed skills (never mutates MASTER)
   if (hiddenSkillIds.length > 0) {
     const hiddenLower = new Set(hiddenSkillIds.map((s) => s.trim().toLowerCase()).filter(Boolean));

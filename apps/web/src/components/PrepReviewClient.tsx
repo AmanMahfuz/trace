@@ -1955,11 +1955,11 @@ export function PrepReviewClient({
   }, [inlineRewriteTarget, normalizedBase, normalizedFinalResume]);
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#F7FAF8] text-[#181C1C] font-body antialiased">
+    <div className="min-h-screen w-full overflow-x-hidden lg:h-screen lg:overflow-hidden flex flex-col bg-[#F7FAF8] text-[#181C1C] font-body antialiased">
       {/* Top Navigation Bar (64px) */}
       <header className="sticky top-0 z-30 min-h-16 bg-white border-b border-[#BDC9C6]">
         <div className="max-w-[1440px] h-full mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="flex flex-1 flex-wrap items-center gap-2.5 min-w-0">
             <Link
               href="/jobs"
               aria-label="Back to Jobs"
@@ -1970,7 +1970,7 @@ export function PrepReviewClient({
               </span>
             </Link>
 
-            <h1 className="font-display text-[16px] sm:text-[18px] font-semibold text-[#181C1C] truncate max-w-[200px] sm:max-w-[420px]">
+            <h1 className="font-display text-[16px] sm:text-[18px] font-semibold text-[#181C1C] min-w-0 truncate max-w-[180px] sm:max-w-[320px] xl:max-w-[420px]">
               {roleTitle}, {companyName}
             </h1>
 
@@ -2018,7 +2018,7 @@ export function PrepReviewClient({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             {past.length > 0 && (
               <button
                 type="button"
@@ -2304,7 +2304,7 @@ export function PrepReviewClient({
         </main>
       ) : (
       /* Main 2-Column Layout: Balanced Controls + Full A4 Resume (independently scrollable on desktop) */
-      <main className="flex-1 lg:min-h-0 lg:overflow-hidden max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-6 flex flex-col lg:grid lg:grid-cols-[minmax(440px,1fr)_minmax(0,680px)] xl:grid-cols-[minmax(480px,1fr)_minmax(0,740px)] gap-6 xl:gap-8 items-start lg:items-stretch">
+      <main className="flex-1 lg:min-h-0 lg:overflow-hidden max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-6 flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)] gap-5 xl:gap-7 items-start lg:items-stretch">
         {/* LEFT COLUMN */}
         <section
           aria-label="Match review controls"

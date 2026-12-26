@@ -293,8 +293,8 @@ function hasContextOfUse(text: string): boolean {
 
 export async function POST(req: Request) {
   const enabled =
-    process.env.ENABLE_COPILOT === 'true' ||
-    process.env.NEXT_PUBLIC_ENABLE_COPILOT === 'true';
+    process.env.ENABLE_COPILOT !== 'false' &&
+    process.env.NEXT_PUBLIC_ENABLE_COPILOT !== 'false';
   if (!enabled) {
     return NextResponse.json({ error: 'Trace Copilot is currently disabled.' }, { status: 404 });
   }

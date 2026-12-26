@@ -40,6 +40,7 @@ describe('Actionable AI hardening guards', () => {
   });
 
   it('copilot returns 404 when feature flag is off', async () => {
+    process.env.ENABLE_COPILOT = 'false';
     const { POST } = await import('@/app/api/resumes/copilot/route');
     const req = new Request('http://localhost/api/resumes/copilot', {
       method: 'POST',
@@ -51,6 +52,19 @@ describe('Actionable AI hardening guards', () => {
     const res = await POST(req);
     expect(res.status).toBe(404);
     expect(mockCallAI).not.toHaveBeenCalled();
+  });
+
+  it('copilot is enabled by default when env flags are unset', async () => {
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+    const req = new Request('http://localhost/api/resumes/copilot', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: 'Add a degree at Harvard',
+        resumeContext: { skills: [], experience: [], projects: [], education: [] },
+      }),
+    });
+    const res = await POST(req);
+    expect(res.status).not.toBe(404);
   });
 
   it('copilot rejects fabricated source_quote, invented metrics, unmentioned skills, and uses bulletId', async () => {
