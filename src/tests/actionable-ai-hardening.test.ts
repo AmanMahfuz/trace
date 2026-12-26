@@ -127,6 +127,7 @@ describe('Actionable AI hardening guards', () => {
   });
 
   it('github-readme returns 404 when feature flag is off', async () => {
+    process.env.ENABLE_GITHUB_IMPORT = 'false';
     const { POST } = await import('@/app/api/resumes/github-readme/route');
     const req = new Request('http://localhost/api/resumes/github-readme', {
       method: 'POST',

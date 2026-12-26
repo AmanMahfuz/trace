@@ -116,8 +116,8 @@ function escapeRegExp(s: string): string {
 
 export async function POST(req: Request) {
   const enabled =
-    process.env.ENABLE_GITHUB_IMPORT === 'true' ||
-    process.env.NEXT_PUBLIC_ENABLE_GITHUB_IMPORT === 'true';
+    process.env.ENABLE_GITHUB_IMPORT !== 'false' &&
+    process.env.NEXT_PUBLIC_ENABLE_GITHUB_IMPORT !== 'false';
   if (!enabled) {
     return NextResponse.json(
       { error: 'GitHub README import is currently disabled.' },

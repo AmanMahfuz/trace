@@ -91,7 +91,7 @@ function words(text: string): Set<string> {
 
 function metricsIn(text: string): string[] {
   const out: string[] = [];
-  const re = /\d[\d,.]*\s?(?:%|x\b|\+|k\b|m\b|ms\b|users\b|clients\b|projects\b|apps\b|applications\b)|\bby (?:about |around |nearly )?\d[\d,.]*%?/gi;
+  const re = /\d[\d,.]*\s?(?:%|x\b|\+|k\b|m\b|ms\b|users\b|clients\b|projects\b|apps\b|applications\b|students\b|teams\b|people\b)|\bby (?:about |around |nearly )?\d[\d,.]*%?/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) out.push(m[0].trim());
   // amounts written as words: "by about a third", "halved", "doubled", "3-fold"

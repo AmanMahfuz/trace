@@ -179,7 +179,7 @@ export async function POST(req: Request) {
         task: 'interview_evaluate',
         schema: EvaluationSchema,
         system:
-          'Evaluate the candidate strictly against their tailored/locked resume claims, Truth claims to defend (metrics, newly verified gap bullets, listed-only skills), and unresolved true gaps. Flag any resume claim or verified gap bullet the candidate failed to defend convincingly. Only evaluate questions the candidate actually answered; do not penalize the candidate for an unanswered final interviewer prompt or topics cut off when the session ended.',
+          'Evaluate the candidate strictly against their tailored/locked resume claims, Truth claims to defend (metrics, newly verified gap bullets, listed-only skills), and unresolved true gaps. Flag any resume claim or verified gap bullet the candidate failed to defend convincingly. Only evaluate questions the candidate actually answered; do not penalize the candidate for an unanswered final interviewer prompt or topics cut off when the session ended. In actionable_drills.stronger_framing, never invent or extrapolate new numbers, user counts, or concurrency claims beyond what is explicitly stated in the candidate\'s resume or transcript.',
         prompt: JSON.stringify({
           locked_resume: lockedResume,
           tailored_resume: truthAgenda.tailoredResume,

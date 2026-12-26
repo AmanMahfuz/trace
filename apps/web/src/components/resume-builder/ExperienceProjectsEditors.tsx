@@ -900,7 +900,7 @@ export function ProjectsEditor({
   const [qTools, setQTools] = useState('');
   const [qWords, setQWords] = useState('');
   const [qResult, setQResult] = useState('');
-  const githubImportEnabled = process.env.NEXT_PUBLIC_ENABLE_GITHUB_IMPORT === 'true';
+  const githubImportEnabled = process.env.NEXT_PUBLIC_ENABLE_GITHUB_IMPORT !== 'false';
   const [qGithubUrl, setQGithubUrl] = useState('');
   const [qCodeUrl, setQCodeUrl] = useState('');
   const [qOwnRepoConfirmed, setQOwnRepoConfirmed] = useState(false);

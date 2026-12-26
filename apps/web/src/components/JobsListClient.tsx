@@ -152,6 +152,8 @@ export function JobsListClient({
 
         <div className="flex flex-wrap items-center gap-[12px]">
           <TextInput
+            id="jobs-search"
+            name="jobsSearch"
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -164,6 +166,8 @@ export function JobsListClient({
             }
           />
           <Select
+            id="jobs-sort"
+            name="jobsSort"
             aria-label="Sort jobs"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as 'recent' | 'coverage')}
@@ -225,6 +229,8 @@ export function JobsListClient({
                       </td>
                       <td className="py-3.5 px-4">
                         <select
+                          id={`job-status-${job.id}`}
+                          name={`jobStatus_${job.id}`}
                           aria-label={`Status for ${job.roleTitle} at ${job.companyName}`}
                           value={statusLabel}
                           disabled={updatingId === job.id}

@@ -350,6 +350,8 @@ export function MyResumeClient({
             </Link>
             <span className="text-outline-strong">/</span>
             <TextInput
+              id="resume-title-input"
+              name="resumeTitle"
               type="text"
               aria-label="Resume title"
               value={title}
@@ -629,6 +631,8 @@ export function MyResumeClient({
               <div className="flex items-center gap-space-2">
                 {renamingSection && activeSection !== 'basics' ? (
                   <TextInput
+                    id="resume-section-title-input"
+                    name="sectionTitle"
                     type="text"
                     aria-label="Section title"
                     autoFocus
@@ -797,6 +801,8 @@ export function MyResumeClient({
               <label className="inline-flex items-center gap-1.5">
                 <span className="text-muted">Font</span>
                 <Select
+                  id="resume-layout-font"
+                  name="resumeFontSize"
                   value={doc.meta.layout.fontSize}
                   onChange={(e) =>
                     commitDoc({
@@ -819,6 +825,8 @@ export function MyResumeClient({
               <label className="inline-flex items-center gap-1.5">
                 <span className="text-muted">Spacing</span>
                 <Select
+                  id="resume-layout-spacing"
+                  name="resumeLineHeight"
                   value={doc.meta.layout.lineHeight}
                   onChange={(e) =>
                     commitDoc({
@@ -840,6 +848,8 @@ export function MyResumeClient({
               <label className="inline-flex items-center gap-1.5">
                 <span className="text-muted">Margins</span>
                 <Select
+                  id="resume-layout-margin"
+                  name="resumeMargin"
                   value={doc.meta.layout.margin}
                   onChange={(e) =>
                     commitDoc({

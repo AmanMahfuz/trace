@@ -211,3 +211,11 @@ test('excessive_bullets warns when a role has more than 7 bullets', () => {
   normal.experience[0]!.bullets = ['Built app with React.', 'Tested API.', 'Deployed to Vercel.'];
   assert.ok(!checkResumeTruth(normal, { now: NOW }).some((f) => f.code === 'excessive_bullets'));
 });
+
+test('flags student, team, and people counts as metrics to defend', () => {
+  const r = base();
+  r.projects[0]!.bullets = ['Deployed the API to support 25 students in a project lab.'];
+  const flags = checkResumeTruth(r, { now: NOW });
+  const metric = flags.find((f) => f.code === 'metric_to_defend' && /25 students/i.test(f.message));
+  assert.ok(metric);
+});
