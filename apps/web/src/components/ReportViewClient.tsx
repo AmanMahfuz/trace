@@ -107,12 +107,12 @@ export function ReportViewClient({
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-surface-subtle text-on-surface font-body">
-      <header className="sticky top-0 z-30 w-full min-h-14 py-space-2 bg-surface border-b border-outline px-space-4 sm:px-space-6 flex flex-wrap items-center justify-between gap-space-4 shrink-0">
-        <div className="flex items-center gap-space-3 shrink-0">
+    <div className="min-h-screen w-full overflow-x-hidden flex flex-col bg-surface-subtle text-on-surface font-body">
+      <header className="sticky top-0 z-30 w-full min-h-14 py-space-2 bg-surface border-b border-outline px-space-4 sm:px-space-6 flex flex-wrap items-center justify-between gap-space-3 shrink-0">
+        <div className="flex items-center gap-space-3 min-w-0 flex-1">
           <Link
             href="/dashboard"
-            className="inline-flex items-center gap-1.5 font-label text-label-md text-on-surface-variant hover:text-on-surface"
+            className="inline-flex items-center gap-1.5 font-label text-label-md text-on-surface-variant hover:text-on-surface shrink-0"
           >
             <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
               arrow_back
@@ -120,13 +120,13 @@ export function ReportViewClient({
             <span>Command Center</span>
           </Link>
 
-          <div className="w-px h-5 bg-outline hidden sm:block" />
+          <div className="w-px h-5 bg-outline hidden sm:block shrink-0" />
 
-          <h1 className="font-headline text-headline-md text-on-surface">
+          <h1 className="font-headline text-headline-md text-on-surface min-w-0 truncate">
             {roleTitle} · {companyName}
           </h1>
 
-          <span className="hidden md:inline px-2.5 py-space-1 rounded-full bg-surface-subtle border border-outline font-mono text-mono-xs text-muted uppercase tracking-wider">
+          <span className="hidden xl:inline px-2.5 py-space-1 rounded-full bg-surface-subtle border border-outline font-mono text-mono-xs text-muted uppercase tracking-wider shrink-0">
             {personaLabel}
           </span>
         </div>

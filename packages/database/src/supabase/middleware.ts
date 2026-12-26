@@ -30,6 +30,8 @@ export async function updateSession(request: NextRequest) {
   const protectedPaths = [
     '/onboarding',
     '/dashboard',
+    '/jobs',
+    '/interviews',
     '/prep',
     '/arena',
     '/practice',
@@ -63,6 +65,20 @@ export async function updateSession(request: NextRequest) {
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     return NextResponse.redirect(url);
+  }
+
+  // Return a real HTTP 404 for malformed UUID routes before loading.tsx streams a 200 header.
+  const uuidRouteMatch = request.nextUrl.pathname.match(/^\/(arena|report)\/([^/]+)(?:\/|$)/);
+  if (uuidRouteMatch) {
+    const candidateId = uuidRouteMatch[2];
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      candidateId
+    );
+    if (!isUuid) {
+      const notFoundUrl = request.nextUrl.clone();
+      notFoundUrl.pathname = '/_trace-not-found';
+      return NextResponse.rewrite(notFoundUrl, { status: 404 });
+    }
   }
 
   return supabaseResponse;
