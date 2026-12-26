@@ -1,6 +1,10 @@
 import { notFound, redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { ReportViewClient } from '@/components/ReportViewClient';
+import {
+  buildInterviewTruthAgenda,
+  fetchApplicationDiffsSafe,
+} from '@/lib/intelligence/interview-truth';
+import { ReportViewClient, type ReportTruthCheckItem } from '@/components/ReportViewClient';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -26,7 +30,9 @@ export default async function ReportPage({
 
   const { data: app, error } = await supabase
     .from('applications')
-    .select('id, company_name, role_title, gap_analysis_json')
+    .select(
+      'id, company_name, role_title, locked_resume_snapshot, parsed_jd_json, gap_analysis_json, canonical_profile_id'
+    )
     .eq('id', id)
     .eq('user_id', user.id)
     .single();
@@ -35,13 +41,16 @@ export default async function ReportPage({
     notFound();
   }
 
-  const { data: sessions } = await supabase
-    .from('interview_sessions')
-    .select('id, persona, transcript_json, evaluation_json, started_at')
-    .eq('application_id', app.id)
-    .eq('user_id', user.id)
-    .order('started_at', { ascending: false })
-    .limit(10);
+  const [{ data: sessions }, diffs] = await Promise.all([
+    supabase
+      .from('interview_sessions')
+      .select('id, persona, transcript_json, evaluation_json, started_at')
+      .eq('application_id', app.id)
+      .eq('user_id', user.id)
+      .order('started_at', { ascending: false })
+      .limit(10),
+    fetchApplicationDiffsSafe(supabase, app.id, user.id),
+  ]);
 
   const latestSession =
     (sessions ?? []).find((s) => s.evaluation_json !== null) ??
@@ -51,22 +60,36 @@ export default async function ReportPage({
     (sessions ?? [])[0] ??
     null;
 
-  const gap = (app.gap_analysis_json ?? {}) as {
-    true_gaps?: string[];
-    missing_skills?: string[];
-    matched_required?: string[];
-    matched_skills?: string[];
-  };
-  const missingSkills = Array.isArray(gap.true_gaps)
-    ? gap.true_gaps
-    : Array.isArray(gap.missing_skills)
-      ? gap.missing_skills
-      : [];
-  const matchedSkills = Array.isArray(gap.matched_required)
-    ? gap.matched_required
-    : Array.isArray(gap.matched_skills)
-      ? gap.matched_skills
-      : [];
+  const agenda = buildInterviewTruthAgenda({
+    lockedResumeSnapshot: app.locked_resume_snapshot ?? {},
+    acceptedDiffs: diffs,
+    parsedJd: (app.parsed_jd_json as Record<string, unknown> | null) ?? null,
+    gapAnalysis: (app.gap_analysis_json as Record<string, unknown> | null) ?? null,
+    roleTitle: app.role_title || 'Target Role',
+    companyName: app.company_name || 'Company',
+  });
+
+  const truthChecks: ReportTruthCheckItem[] = [
+    ...agenda.truthContext.verifiedGapClaims.map((v) => ({
+      kind: 'Verified gap claim',
+      label: `${v.skill} (${v.where})`,
+      detail: v.bulletText,
+    })),
+    ...agenda.truthContext.metricsToDefend.map((m) => ({
+      kind: 'Metric to defend',
+      label: m.where,
+      detail: m.quote,
+    })),
+    ...(agenda.truthContext.listedOnlySkills.length > 0
+      ? [
+          {
+            kind: 'Listed-only skills',
+            label: 'Skills list',
+            detail: agenda.truthContext.listedOnlySkills.join(', '),
+          },
+        ]
+      : []),
+  ];
 
   const transcript = Array.isArray(latestSession?.transcript_json)
     ? (latestSession.transcript_json as Array<{ role?: string; text?: string }>).filter(
@@ -105,11 +128,14 @@ export default async function ReportPage({
   return (
     <ReportViewClient
       applicationId={app.id}
+      sessionId={latestSession?.id ?? null}
+      baseResumeId={app.canonical_profile_id ?? null}
       companyName={app.company_name || 'Company'}
       roleTitle={app.role_title || 'Target Role'}
       personaLabel={personaLabel}
-      missingSkills={missingSkills}
-      matchedSkills={matchedSkills}
+      missingSkills={agenda.unresolvedGaps}
+      matchedSkills={agenda.matchedSkills}
+      truthChecks={truthChecks}
       transcript={transcript}
       evaluation={evaluation}
     />

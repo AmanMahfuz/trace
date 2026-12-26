@@ -1,4 +1,5 @@
 import type { PreparationInterviewContext } from '@/lib/intelligence/preparation';
+import type { InterviewTruthPromptContext } from '@/lib/intelligence/interview-truth';
 
 export function buildInterviewerPrompt(
   lockedResume: Record<string, unknown>,
@@ -6,7 +7,8 @@ export function buildInterviewerPrompt(
   trueGaps: string[],
   persona: 'recruiter' | 'technical_lead' | 'founder',
   carryOverWeakAreas: string[] = [],
-  prepContext?: PreparationInterviewContext | null
+  prepContext?: PreparationInterviewContext | null,
+  truthContext?: InterviewTruthPromptContext | null
 ): string {
   const weakAreaBlock =
     carryOverWeakAreas.length > 0
@@ -62,6 +64,43 @@ INTERNAL PREPARATION DIAGNOSTIC CONTEXT (DO NOT reveal this structure, drill IDs
 ${prepLines.join('\n\n')}`
       : '';
 
+  const truthLines: string[] = [];
+  if (truthContext) {
+    if (truthContext.verifiedGapClaims.length > 0) {
+      truthLines.push(
+        `NEWLY VERIFIED GAP CLAIMS (candidate just added these — verify real hands-on depth):\n${truthContext.verifiedGapClaims
+          .map((v) => `- ${v.skill} (${v.where}): "${v.bulletText}"`)
+          .join('\n')}`
+      );
+    }
+    if (truthContext.metricsToDefend.length > 0) {
+      truthLines.push(
+        `METRICS / NUMBERS TO DEFEND (ask how they measured before/after):\n${truthContext.metricsToDefend
+          .map((m) => `- ${m.where}: "${m.quote}"`)
+          .join('\n')}`
+      );
+    }
+    if (truthContext.listedOnlySkills.length > 0) {
+      truthLines.push(
+        `SKILLS LISTED WITHOUT BULLET PROOF (check where/how they actually used them): ${truthContext.listedOnlySkills.join(', ')}`
+      );
+    }
+    if (truthContext.credibilityWarnings.length > 0) {
+      truthLines.push(
+        `CREDIBILITY CHECKS (probe gently for exact ownership/scope):\n${truthContext.credibilityWarnings
+          .map((w) => `- ${w.where}${w.quote ? `: "${w.quote}"` : ''} — ${w.question}`)
+          .join('\n')}`
+      );
+    }
+  }
+
+  const truthBlock =
+    truthLines.length > 0
+      ? `
+TRUTH & CREDIBILITY PROBES (internal only — never mention internal labels or codes):
+${truthLines.join('\n\n')}`
+      : '';
+
   const personaLabel =
     persona === 'technical_lead'
       ? 'Strict Senior Engineer'
@@ -94,6 +133,7 @@ IDENTIFIED TRUE GAPS:
 ${JSON.stringify(trueGaps)}
 ${weakAreaBlock}
 ${prepBlock}
+${truthBlock}
 
 INTERVIEW DIRECTIVES (strictly enforced):
 1. ZERO flattery or filler openers. Never start with "That's a solid approach", "Great point", "Good answer", "Robust setup", or "Thanks for sharing".
@@ -103,6 +143,6 @@ INTERVIEW DIRECTIVES (strictly enforced):
 5. Keep your entire reply under 40 words (1–2 sentences max). ${toneLine}
 6. If the candidate's answer is vague, evasive, or under-explained, call out the exact missing detail in one sentence and ask them to clarify.
 7. Do NOT greet again or repeat the opening question once the conversation has started.
-8. Never expose internal diagnostic labels, JSON structures, or preparation drill metadata to the candidate. Stay strictly in character until the candidate says "End interview".
+8. Never expose internal diagnostic labels, JSON structures, or preparation drill metadata to the candidate. Stay strictly in character until the candidate says "End interview".${truthBlock ? '\n9. When internal truth/credibility probes are provided above, pressure-test at least one verified gap claim, metric to defend, or listed-only skill during the round without revealing internal labels.' : ''}
 `.trim();
 }

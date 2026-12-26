@@ -3,11 +3,15 @@
 import Link from 'next/link';
 import { useState } from 'react';
 
+import type { TruthAgendaItem } from '@/lib/intelligence/interview-truth';
+
 export interface ArenaSetupClientProps {
   applicationId: string;
   companyName: string;
   roleTitle: string;
   topProjectName?: string;
+  agendaItems?: TruthAgendaItem[];
+  truthProbeCount?: number;
 }
 
 export function ArenaSetupClient({
@@ -15,6 +19,8 @@ export function ArenaSetupClient({
   companyName,
   roleTitle,
   topProjectName,
+  agendaItems = [],
+  truthProbeCount = 0,
 }: ArenaSetupClientProps) {
   const [persona, setPersona] = useState<'technical_lead' | 'founder' | 'recruiter'>('technical_lead');
   const [mode, setMode] = useState<'text' | 'voice'>('text');
@@ -230,23 +236,47 @@ export function ArenaSetupClient({
 
         {/* Section 3: Planned Claim-Defense Syllabus */}
         <section className="p-space-5 sm:p-space-8 bg-surface-subtle flex flex-col gap-space-3">
-          <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
-            03 / HIDDEN AGENDA GENERATED FROM YOUR RESUME &amp; JD GAPS
-          </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
+              03 / HIDDEN AGENDA GENERATED FROM YOUR RESUME, TRUTH CHECKS &amp; JD GAPS
+            </span>
+            {truthProbeCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-primary-container text-primary font-mono text-mono-xs">
+                {truthProbeCount} Truth probe{truthProbeCount === 1 ? '' : 's'} active
+              </span>
+            )}
+          </div>
 
           <ul className="flex flex-col divide-y divide-outline border border-outline bg-surface">
-            <li className="p-space-4 font-body text-body-md text-obsidian">
-              <span className="font-mono text-mono-xs text-primary mr-space-1">01 / Verify Claim:</span>
-              Architecture &amp; security trade-offs on {topProjectName ? topProjectName : 'your primary project bullets'}
-            </li>
-            <li className="p-space-4 font-body text-body-md text-obsidian">
-              <span className="font-mono text-mono-xs text-primary mr-space-1">02 / Deep Dive:</span>
-              Concurrency, indexing, and error boundaries under real load
-            </li>
-            <li className="p-space-4 font-body text-body-md text-obsidian">
-              <span className="font-mono text-mono-xs text-warning mr-space-1">03 / True Gap Probe:</span>
-              Conceptual reasoning on missing JD stack items without bluffing
-            </li>
+            {agendaItems.length > 0 ? (
+              agendaItems.map((item, idx) => (
+                <li key={`${item.tag}-${idx}`} className="p-space-4 font-body text-body-md text-obsidian">
+                  <span
+                    className={`font-mono text-mono-xs mr-space-1 ${
+                      item.tone === 'warning' ? 'text-warning' : 'text-primary'
+                    }`}
+                  >
+                    {String(idx + 1).padStart(2, '0')} / {item.tag}:
+                  </span>
+                  {item.text}
+                </li>
+              ))
+            ) : (
+              <>
+                <li className="p-space-4 font-body text-body-md text-obsidian">
+                  <span className="font-mono text-mono-xs text-primary mr-space-1">01 / Verify Claim:</span>
+                  Implementation trade-offs on {topProjectName ? topProjectName : 'your primary project bullets'}
+                </li>
+                <li className="p-space-4 font-body text-body-md text-obsidian">
+                  <span className="font-mono text-mono-xs text-primary mr-space-1">02 / Deep Dive:</span>
+                  Design decisions, edge cases, and failure handling in your work
+                </li>
+                <li className="p-space-4 font-body text-body-md text-obsidian">
+                  <span className="font-mono text-mono-xs text-warning mr-space-1">03 / True Gap Probe:</span>
+                  Conceptual reasoning on missing JD stack items without bluffing
+                </li>
+              </>
+            )}
           </ul>
         </section>
 

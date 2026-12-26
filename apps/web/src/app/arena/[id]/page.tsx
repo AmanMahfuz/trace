@@ -1,6 +1,9 @@
 import { notFound, redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { normalizeResume } from '@/lib/schemas';
+import {
+  buildInterviewTruthAgenda,
+  fetchApplicationDiffsSafe,
+} from '@/lib/intelligence/interview-truth';
 import { ArenaRoomClient } from '@/components/ArenaRoomClient';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -41,41 +44,30 @@ export default async function InterviewRoomPage({
     notFound();
   }
 
-  const { data: latestSession } = await supabase
-    .from('interview_sessions')
-    .select('id, persona, transcript_json, started_at')
-    .eq('application_id', app.id)
-    .eq('user_id', user.id)
-    .is('evaluation_json', null)
-    .order('started_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const [{ data: latestSession }, diffs] = await Promise.all([
+    supabase
+      .from('interview_sessions')
+      .select('id, persona, transcript_json, started_at')
+      .eq('application_id', app.id)
+      .eq('user_id', user.id)
+      .is('evaluation_json', null)
+      .order('started_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    fetchApplicationDiffsSafe(supabase, app.id, user.id),
+  ]);
 
-  const doc = normalizeResume(app.locked_resume_snapshot ?? {});
-  const gap = (app.gap_analysis_json ?? {}) as {
-    true_gaps?: string[];
-    missing_skills?: string[];
-  };
-  const missingSkills = Array.isArray(gap.true_gaps)
-    ? gap.true_gaps
-    : Array.isArray(gap.missing_skills)
-      ? gap.missing_skills
-      : [];
-
-  const topProject = doc.projects[0];
-  const topExp = doc.experience[0];
-  const anchorTitle = topProject?.name
-    ? `your ${topProject.name} project`
-    : topExp?.company
-      ? `your work at ${topExp.company}`
-      : 'your most recent technical project';
-  const anchorBullet = topProject?.bullets[0] || topExp?.bullets[0] || '';
   const company = app.company_name || 'this company';
   const role = app.role_title || 'this role';
 
-  const openingQuestion = anchorBullet
-    ? `For ${role} at ${company}, let's start with ${anchorTitle}: you noted "${anchorBullet}". Walk me through the key architecture decisions and what breaks first under heavier load.`
-    : `For ${role} at ${company}, walk me through ${anchorTitle}—why you chose the stack you did, and one trade-off you would revisit today.`;
+  const agenda = buildInterviewTruthAgenda({
+    lockedResumeSnapshot: app.locked_resume_snapshot ?? {},
+    acceptedDiffs: diffs,
+    parsedJd: (app.parsed_jd_json as Record<string, unknown> | null) ?? null,
+    gapAnalysis: (app.gap_analysis_json as Record<string, unknown> | null) ?? null,
+    roleTitle: role,
+    companyName: company,
+  });
 
   const persona: 'technical_lead' | 'founder' | 'recruiter' =
     sp.persona === 'founder' || sp.persona === 'recruiter' ? sp.persona : 'technical_lead';
@@ -116,8 +108,8 @@ export default async function InterviewRoomPage({
       initialMode={initialMode}
       durationMinutes={durationMinutes}
       initialSecondsLeft={effectiveSecondsLeft}
-      openingQuestion={openingQuestion}
-      followUpFocus={missingSkills.slice(0, 5)}
+      openingQuestion={agenda.openingQuestion}
+      followUpFocus={agenda.unresolvedGaps.slice(0, 5)}
       existingSessionId={resumeSession?.id ?? null}
       existingTranscript={existingTranscript}
     />

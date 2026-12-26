@@ -5,6 +5,10 @@ import { callAI } from '@/lib/ai/provider';
 import { toSafeAiErrorResponse } from '@/lib/ai/httpError';
 import { buildInterviewerPrompt } from '@/lib/prompts/interviewer';
 import { buildPreparationContext } from '@/lib/intelligence/preparation';
+import {
+  buildInterviewTruthAgenda,
+  fetchApplicationDiffsSafe,
+} from '@/lib/intelligence/interview-truth';
 import { MatchAnalysisSchema, PreparationPlanSchema } from '@/lib/schemas/ingest';
 
 const RequestSchema = z.object({
@@ -112,13 +116,25 @@ export async function POST(req: Request) {
       parsedMatch.success ? parsedMatch.data : null
     );
 
+    const diffs = await fetchApplicationDiffsSafe(supabase, app.id, user.id);
+    const parsedJd = (app.parsed_jd_json as Record<string, unknown> | null) ?? null;
+    const truthAgenda = buildInterviewTruthAgenda({
+      lockedResumeSnapshot: resumeContext ?? {},
+      acceptedDiffs: diffs,
+      parsedJd,
+      gapAnalysis: (app.gap_analysis_json as Record<string, unknown> | null) ?? null,
+      roleTitle: (parsedJd as { role_title?: string } | null)?.role_title,
+      companyName: (parsedJd as { company_name?: string } | null)?.company_name,
+    });
+
     const baseSystemInstruction = buildInterviewerPrompt(
-      resumeContext ?? {},
-      (app.parsed_jd_json as Record<string, unknown>) ?? {},
-      trueGaps,
+      truthAgenda.tailoredResume as unknown as Record<string, unknown>,
+      parsedJd ?? {},
+      truthAgenda.unresolvedGaps.length > 0 ? truthAgenda.unresolvedGaps : trueGaps,
       persona,
       carryOverWeakAreas,
-      prepContext
+      prepContext,
+      truthAgenda.truthContext
     );
 
     const existingTranscript: TranscriptTurn[] = Array.isArray(session.transcript_json)

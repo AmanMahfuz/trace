@@ -3,13 +3,28 @@
 import Link from 'next/link';
 import { useState } from 'react';
 
+export interface ReportTruthCheckItem {
+  kind: string;
+  label: string;
+  detail: string;
+}
+
+interface ExtractedBullet {
+  bullet: string;
+  source_quote: string;
+  suggested_section: 'project' | 'experience';
+}
+
 export interface ReportViewClientProps {
   applicationId: string;
+  sessionId?: string | null;
+  baseResumeId?: string | null;
   companyName: string;
   roleTitle: string;
   personaLabel: string;
   missingSkills: string[];
   matchedSkills: string[];
+  truthChecks?: ReportTruthCheckItem[];
   transcript: Array<{ role: 'user' | 'interviewer'; text: string }>;
   evaluation: {
     overall_score?: number;
@@ -31,19 +46,65 @@ export interface ReportViewClientProps {
 
 export function ReportViewClient({
   applicationId,
+  sessionId = null,
+  baseResumeId = null,
   companyName,
   roleTitle,
   personaLabel,
   missingSkills,
   matchedSkills,
+  truthChecks = [],
   transcript,
   evaluation,
 }: ReportViewClientProps) {
   const [view, setView] = useState<'report' | 'autopsy'>('report');
+  const [extractingBullets, setExtractingBullets] = useState(false);
+  const [extractedBullets, setExtractedBullets] = useState<ExtractedBullet[] | null>(null);
+  const [extractRejectedCount, setExtractRejectedCount] = useState(0);
+  const [extractError, setExtractError] = useState<string | null>(null);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const userTurns = transcript.filter((t) => t.role === 'user');
   const hasSession = transcript.length > 0;
   const overallScore =
     typeof evaluation?.overall_score === 'number' ? evaluation.overall_score : null;
+
+  const handleExtractBullets = async () => {
+    if (!sessionId || extractingBullets) return;
+    setExtractingBullets(true);
+    setExtractError(null);
+    try {
+      const res = await fetch('/api/interview/extract-bullets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, applicationId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        bullets?: ExtractedBullet[];
+        rejectedCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setExtractError(data.error || `Failed to extract bullets (HTTP ${res.status}).`);
+        return;
+      }
+      setExtractedBullets(Array.isArray(data.bullets) ? data.bullets : []);
+      setExtractRejectedCount(typeof data.rejectedCount === 'number' ? data.rejectedCount : 0);
+    } catch {
+      setExtractError('Network error while extracting bullets. Please try again.');
+    } finally {
+      setExtractingBullets(false);
+    }
+  };
+
+  const handleCopyBullet = async (text: string, idx: number) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      window.setTimeout(() => setCopiedIdx((cur) => (cur === idx ? null : cur)), 1500);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts
+    }
+  };
 
   return (
     <div className="min-h-screen flex flex-col bg-surface-subtle text-on-surface font-body">
@@ -180,6 +241,123 @@ export function ReportViewClient({
               </p>
             </div>
           </section>
+
+          {truthChecks.length > 0 && (
+            <section className="rounded-lg border border-outline bg-surface-subtle p-space-5 flex flex-col gap-space-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-title text-title-sm text-obsidian">
+                  Truth Claims to Defend ({truthChecks.length})
+                </h2>
+                <Link
+                  href={`/prep/${applicationId}`}
+                  className="font-label text-label-sm text-primary hover:underline"
+                >
+                  Inspect in Prep Studio →
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {truthChecks.map((item, idx) => (
+                  <div
+                    key={`${item.kind}-${idx}`}
+                    className="rounded-md border border-outline bg-surface p-space-3 flex flex-col gap-1"
+                  >
+                    <span className="font-mono text-mono-xs text-warning uppercase tracking-wider">
+                      {item.kind} · {item.label}
+                    </span>
+                    <p className="font-body text-body-sm text-on-surface leading-snug">
+                      {item.detail}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {sessionId && userTurns.length >= 1 && (
+            <section className="rounded-lg border border-outline bg-surface p-space-5 flex flex-col gap-space-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-title text-title-sm text-obsidian">
+                    Turn Your Answers into Fact-Locked Resume Bullets
+                  </h2>
+                  <p className="font-body text-body-sm text-on-surface-variant mt-0.5">
+                    Extracts plain-text bullets grounded word-for-word in what you said, checked by Trace&apos;s fact guard.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={extractingBullets}
+                  onClick={() => void handleExtractBullets()}
+                  className="h-9 px-space-4 rounded-full bg-primary text-on-primary hover:bg-obsidian font-label text-label-sm disabled:opacity-50 shrink-0 transition-colors"
+                >
+                  {extractingBullets ? 'Extracting…' : 'Draft Fact-Locked Bullets'}
+                </button>
+              </div>
+
+              {extractError && (
+                <p
+                  role="alert"
+                  className="rounded-md border border-error/40 bg-error-container px-3 py-2 text-[12px] text-on-error-container"
+                >
+                  {extractError}
+                </p>
+              )}
+
+              {extractedBullets && (
+                <div className="flex flex-col gap-3">
+                  {extractedBullets.length === 0 ? (
+                    <p className="text-[13px] text-on-surface-variant">
+                      No strictly grounded bullets could be verified from your answers yet.
+                      {extractRejectedCount > 0
+                        ? ` (${extractRejectedCount} draft${extractRejectedCount === 1 ? '' : 's'} blocked by fact guard.)`
+                        : ''}
+                    </p>
+                  ) : (
+                    <>
+                      {extractedBullets.map((item, idx) => (
+                        <div
+                          key={`ext-${idx}`}
+                          className="rounded-md border border-outline bg-surface-subtle p-space-4 flex flex-col gap-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="px-2 py-0.5 rounded-full bg-primary-container text-primary font-mono text-mono-xs uppercase">
+                              {item.suggested_section}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyBullet(item.bullet, idx)}
+                              className="px-2.5 py-1 rounded border border-outline bg-surface hover:bg-surface-subtle font-label text-label-sm text-obsidian"
+                            >
+                              {copiedIdx === idx ? 'Copied' : 'Copy bullet'}
+                            </button>
+                          </div>
+                          <p className="font-body text-body-sm text-obsidian font-medium">
+                            {item.bullet}
+                          </p>
+                          <p className="font-mono text-mono-xs text-on-surface-variant">
+                            Based on: &ldquo;{item.source_quote}&rdquo;
+                          </p>
+                        </div>
+                      ))}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-on-surface-variant">
+                        <span>
+                          {extractRejectedCount > 0
+                            ? `${extractRejectedCount} ungrounded draft${extractRejectedCount === 1 ? '' : 's'} automatically rejected by fact guard.`
+                            : 'All returned bullets passed verbatim quote & fact-guard checks.'}
+                        </span>
+                        <Link
+                          href={baseResumeId ? `/resumes/${baseResumeId}` : `/prep/${applicationId}`}
+                          className="font-medium text-primary hover:underline"
+                        >
+                          {baseResumeId ? 'Open Base Resume Studio →' : 'Open Prep Studio →'}
+                        </Link>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
 
           {!hasSession ? (
             <section className="rounded-lg border border-outline bg-surface-subtle p-space-8 text-center flex flex-col items-center gap-space-3">

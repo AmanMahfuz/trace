@@ -5,6 +5,10 @@ import { callAI } from '@/lib/ai/provider';
 import { toSafeAiErrorResponse } from '@/lib/ai/httpError';
 import { adaptPreparationPlan } from '@/lib/intelligence/preparation';
 import {
+  buildInterviewTruthAgenda,
+  fetchApplicationDiffsSafe,
+} from '@/lib/intelligence/interview-truth';
+import {
   TranscriptTurnSchema,
   assessTranscriptSufficiency,
   parsePersistedTranscript,
@@ -124,6 +128,16 @@ export async function POST(req: Request) {
 
     const gapAnalysis = (app.gap_analysis_json ?? {}) as { true_gaps?: unknown };
     const trueGaps = Array.isArray(gapAnalysis.true_gaps) ? gapAnalysis.true_gaps : [];
+    const diffs = await fetchApplicationDiffsSafe(supabase, body.applicationId, user.id);
+    const parsedJd = (app.parsed_jd_json as Record<string, unknown> | null) ?? null;
+    const truthAgenda = buildInterviewTruthAgenda({
+      lockedResumeSnapshot: lockedResume ?? {},
+      acceptedDiffs: diffs,
+      parsedJd,
+      gapAnalysis: (app.gap_analysis_json as Record<string, unknown> | null) ?? null,
+      roleTitle: (parsedJd as { role_title?: string } | null)?.role_title,
+      companyName: (parsedJd as { company_name?: string } | null)?.company_name,
+    });
 
     // Atomically claim evaluation with lease & fencing token before invoking paid AI generation
     let claimToken: string | null = null;
@@ -165,11 +179,13 @@ export async function POST(req: Request) {
         task: 'interview_evaluate',
         schema: EvaluationSchema,
         system:
-          'Evaluate the candidate strictly against their locked resume claims and identified true gaps. Flag any resume bullet the candidate failed to defend convincingly. Only evaluate questions the candidate actually answered; do not penalize the candidate for an unanswered final interviewer prompt or topics cut off when the session ended.',
+          'Evaluate the candidate strictly against their tailored/locked resume claims, Truth claims to defend (metrics, newly verified gap bullets, listed-only skills), and unresolved true gaps. Flag any resume claim or verified gap bullet the candidate failed to defend convincingly. Only evaluate questions the candidate actually answered; do not penalize the candidate for an unanswered final interviewer prompt or topics cut off when the session ended.',
         prompt: JSON.stringify({
           locked_resume: lockedResume,
+          tailored_resume: truthAgenda.tailoredResume,
+          truth_claims_to_defend: truthAgenda.truthContext,
           job_spec: app.parsed_jd_json,
-          true_gaps: trueGaps,
+          true_gaps: truthAgenda.unresolvedGaps.length > 0 ? truthAgenda.unresolvedGaps : trueGaps,
           interview_transcript: transcriptForEval,
         }),
         temperature: 0.2,
