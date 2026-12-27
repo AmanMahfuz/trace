@@ -16,8 +16,6 @@ const nextConfig: NextConfig = {
   experimental: {
     agentUpgrade: "security",
     optimizePackageImports: [
-      "lucide-react",
-      "framer-motion",
       "@trace/match-core",
       "@trace/shared",
     ],

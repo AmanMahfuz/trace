@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   isGenericSkillPhrase,
@@ -19,11 +17,77 @@ import {
   resolveVerifiedBulletSectionPath as resolvePath,
 } from '../../packages/pdf/src';
 
+const SAMPLE_RESUME_FIXTURE = {
+  basics: {
+    name: 'Sample Candidate',
+    title: 'Full-Stack Developer',
+    email: 'sample@example.com',
+    phone: '+91 98765 43210',
+    location: 'Bengaluru, India',
+    linkedin: 'linkedin.com/in/sample-candidate',
+    github: 'github.com/sample-candidate',
+  },
+  summary:
+    'Full-stack developer building responsive web applications with React, Next.js, TypeScript, and PostgreSQL.',
+  skills: [
+    'TypeScript',
+    'JavaScript',
+    'Python',
+    'React',
+    'Next.js',
+    'Tailwind CSS',
+    'PostgreSQL',
+    'Supabase (Auth, Row-Level Security)',
+    'REST APIs',
+    'Git',
+    'Vercel',
+  ],
+  experience: [
+    {
+      role: 'Full-Stack Developer Intern',
+      company: 'Example Web Labs',
+      dates: 'May 2025 – Aug 2025',
+      bullets: [
+        'Built responsive client web applications in React and TypeScript with Supabase authentication.',
+        'Developed automated Playwright end-to-end checks for login and export flows.',
+      ],
+    },
+  ],
+  projects: [
+    {
+      name: 'Resume Studio',
+      tech: ['Next.js', 'TypeScript', 'Supabase'],
+      dates: '2025',
+      bullets: [
+        'Engineered a fact-locked tailoring pipeline with deterministic keyword matching.',
+        'Implemented single-page A4 PDF export matching the live browser preview.',
+      ],
+    },
+    {
+      name: 'Inventory Tracker',
+      tech: ['React', 'PostgreSQL', 'REST APIs'],
+      dates: '2024',
+      bullets: [
+        'Built real-time stock management workflows with row-level security policies.',
+      ],
+    },
+  ],
+  education: [
+    {
+      degree: 'B.Tech',
+      branch: 'Computer Science',
+      institution: 'Example Institute of Technology',
+      dates: '2022 – 2026',
+      score: '8.4',
+      scoreType: 'CGPA',
+    },
+  ],
+  achievements: ['Finalist in Regional Web Hackathon (2025).'],
+};
+
 describe('Tailoring Pass 1 Invariants', () => {
   it('1. enforces 5-pass normalizeResume idempotency', () => {
-    const savedPath = path.resolve(process.cwd(), 'debug/extraction/saved.json');
-    const raw = JSON.parse(fs.readFileSync(savedPath, 'utf8'));
-    const first = normalizeResume(raw);
+    const first = normalizeResume(SAMPLE_RESUME_FIXTURE);
     let current = first;
     for (let i = 0; i < 5; i++) {
       current = normalizeResume(current);
@@ -159,9 +223,7 @@ describe('Tailoring Pass 1 Invariants', () => {
   });
 
   it('7. fits real sample resume onto exactly 1 A4 page', async () => {
-    const savedPath = path.resolve(process.cwd(), 'debug/extraction/saved.json');
-    const raw = JSON.parse(fs.readFileSync(savedPath, 'utf8'));
-    const doc = normalizeResume(raw);
+    const doc = normalizeResume(SAMPLE_RESUME_FIXTURE);
     const fit = await fitPdfPages(doc, 1);
     expect(fit.pageCount).toBe(1);
     expect(fit.overflow).toBe(false);
