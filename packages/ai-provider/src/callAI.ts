@@ -63,6 +63,7 @@ const TASK_TIMEOUT_MS: Record<string, number> = {
   resume_bullet_synthesize: 30_000,
   regenerate_bullet_with_detail: 30_000,
   interview_text_turn: 30_000,
+  resume_copilot: 12_000,
 };
 
 export function getTaskTimeoutMs(task: string): number {

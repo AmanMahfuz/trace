@@ -377,4 +377,96 @@ describe('Actionable AI hardening guards', () => {
       dates: '2018 – 2021',
     });
   });
+
+  it('copilot refuses target-role tailoring without evidence immediately without calling AI', async () => {
+    process.env.ENABLE_COPILOT = 'true';
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+
+    const res = await POST(
+      new Request('http://localhost/api/resumes/copilot', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'make my resume better for a DevOps job',
+          resumeContext: { skills: ['React'], experience: [], projects: [], education: [] },
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockCallAI).not.toHaveBeenCalled();
+    const json = await res.json();
+    expect(json.patches).toEqual([]);
+    expect(json.followUpQuestions).toHaveLength(1);
+    expect(json.followUpQuestions[0]).toMatch(/devops/i);
+    expect(json.followUpQuestions[0]).toMatch(/can't invent/i);
+    expect(json.statusMessage).toBe('');
+  });
+
+  it('copilot resolves cleanly with timeout fallback when AI stalls past COPILOT_TIMEOUT_MS', async () => {
+    process.env.ENABLE_COPILOT = 'true';
+    process.env.COPILOT_TIMEOUT_MS = '50';
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+
+    mockCallAI.mockImplementationOnce(() => new Promise(() => {}));
+
+    const start = Date.now();
+    const res = await POST(
+      new Request('http://localhost/api/resumes/copilot', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'Help me tighten my summary based on what I have built',
+          resumeContext: {
+            summary: 'Software builder working on web tools.',
+            skills: ['Python'],
+            experience: [],
+            projects: [],
+            education: [],
+          },
+        }),
+      })
+    );
+    const elapsed = Date.now() - start;
+
+    expect(res.status).toBe(200);
+    expect(elapsed).toBeLessThan(1500);
+    const json = await res.json();
+    expect(json.patches).toEqual([]);
+    expect(json.aiUnavailable).toBe(true);
+    expect(json.statusMessage).toMatch(/took too long/i);
+  });
+
+  it('copilot returns deterministic fallback message on 0-patch refusal with no followUpQuestion', async () => {
+    process.env.ENABLE_COPILOT = 'true';
+    const { POST } = await import('@/app/api/resumes/copilot/route');
+
+    mockCallAI.mockResolvedValueOnce({
+      patches: [],
+      followUpQuestion: null,
+      suggestedSection: null,
+    });
+
+    const res = await POST(
+      new Request('http://localhost/api/resumes/copilot', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: 'Please improve my wording overall',
+          resumeContext: {
+            summary: 'Software builder working on web tools.',
+            skills: ['Python'],
+            experience: [],
+            projects: [],
+            education: [],
+          },
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.patches).toEqual([]);
+    expect(json.aiUnavailable).toBe(false);
+    expect(json.statusMessage).toBe(
+      "I couldn't do that yet. You can edit any section directly in the Studio tabs."
+    );
+  });
 });

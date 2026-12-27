@@ -117,7 +117,7 @@ const PatchSchema = z.object({
 
 // Note: AI's reply text is NEVER shown directly to the user — the server writes status messages deterministically.
 const ResponseSchema = z.object({
-  followUpQuestion: z.string().max(240).nullable().optional(),
+  followUpQuestion: z.string().max(600).nullable().optional(),
   suggestedSection: z
     .enum([
       'basics',
@@ -130,8 +130,14 @@ const ResponseSchema = z.object({
       'achievements',
     ])
     .nullable()
-    .optional(),
-  patches: z.array(PatchSchema).max(3).default([]),
+    .optional()
+    .catch(null),
+  patches: z
+    .array(PatchSchema)
+    .max(3)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
 });
 
 export type CopilotAction =
@@ -242,11 +248,13 @@ function buildAppResponse({
   followUpQuestions = [],
   suggestedSection = null,
   aiUnavailable = false,
+  timedOut = false,
 }: {
   patches?: ValidatedCopilotPatch[];
   followUpQuestions?: string[];
   suggestedSection?: SuggestedSectionKey | null;
   aiUnavailable?: boolean;
+  timedOut?: boolean;
 }) {
   let statusMessage = '';
   if (patches.length === 1) {
@@ -255,6 +263,9 @@ function buildAppResponse({
     statusMessage = `Here are ${patches.length} cards to review.`;
   } else if (followUpQuestions.length > 0) {
     statusMessage = '';
+  } else if (timedOut) {
+    statusMessage =
+      'Trace Copilot took too long to respond. Please try again or edit any section directly in the Studio.';
   } else if (aiUnavailable) {
     statusMessage =
       'AI is temporarily unavailable. You can still edit every section directly in the Studio.';
@@ -488,6 +499,25 @@ export async function POST(req: Request) {
       }
     }
 
+    // ---------------- Deterministic Path C: Target-role tailoring without concrete facts ----------------
+    const roleTailorMatch = cleanMessage.match(
+      /\b(?:make|tailor|optimize|improve|rewrite|adapt|customize|update)\s+(?:my\s+)?resume\b.*\bfor\s+(?:a|an|the)?\s*([a-z0-9+.#/\-\s]{2,40}?)\s+(?:job|role|position|internship|career|opening)\b/i
+    );
+    const hasConcreteProof =
+      /\b(used|using|built|made|deployed|worked\s+(?:at|on)|created|during|in\s+my|for\s+my|at\s+my|project|internship|class|course|hackathon|degree|education|university|college|b\.?\s*sc|b\.?\s*tech|certif|achieve|award|won)\b/i.test(
+        cleanMessage
+      );
+    if (roleTailorMatch && !hasConcreteProof) {
+      const roleLabel = sanitizePlain(roleTailorMatch[1] || 'that role').slice(0, 40) || 'that role';
+      return buildAppResponse({
+        patches: [],
+        followUpQuestions: [
+          `I can't invent ${roleLabel} experience. What real projects, internships, or tools have you actually used in that area?`,
+        ],
+        suggestedSection: null,
+      });
+    }
+
     // ---------------- LLM Path: Projects, Experience, Bullets, Summary, Certs, Achievements ----------------
     const bulletIndexById = new Map<
       string,
@@ -578,16 +608,43 @@ ${cleanMessage}
 </candidate_message>
 `.trim();
 
+    const parsedTimeout = Number(process.env.COPILOT_TIMEOUT_MS);
+    const copilotTimeoutMs =
+      Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 15_000;
+    const controller = new AbortController();
+    let timedOut = false;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    const onReqAbort = () => {
+      controller.abort();
+    };
+    if (req.signal?.aborted) {
+      return NextResponse.json({ error: 'Request cancelled.' }, { status: 499 });
+    }
+    req.signal?.addEventListener('abort', onReqAbort, { once: true });
+
     try {
-      const parsed = await callAI({
-        tier: 'fast',
-        task: 'resume_copilot',
-        schema: ResponseSchema,
-        prompt,
-        temperature: 0.2,
-        sensitivity: 'personal',
-        userId: user.id,
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+          reject(new Error('Copilot request timed out'));
+        }, copilotTimeoutMs);
       });
+
+      const parsed = await Promise.race([
+        callAI({
+          tier: 'fast',
+          task: 'resume_copilot',
+          schema: ResponseSchema,
+          prompt,
+          temperature: 0.2,
+          sensitivity: 'personal',
+          userId: user.id,
+          timeoutMs: Math.min(12_000, copilotTimeoutMs),
+          abortSignal: controller.signal,
+        }),
+        timeoutPromise,
+      ]);
 
       const validPatches: ValidatedCopilotPatch[] = [];
       const extraQuestions: string[] = [];
@@ -759,7 +816,7 @@ ${cleanMessage}
 
       const questions = [
         ...extraQuestions,
-        ...(parsed.followUpQuestion ? [sanitizePlain(parsed.followUpQuestion)] : []),
+        ...(parsed.followUpQuestion ? [sanitizePlain(parsed.followUpQuestion).slice(0, 240)] : []),
       ]
         .filter(Boolean)
         .slice(0, 2);
@@ -770,12 +827,19 @@ ${cleanMessage}
         suggestedSection: parsed.suggestedSection ?? detectSuggestedSection(cleanMessage),
       });
     } catch {
+      if (req.signal?.aborted && !timedOut) {
+        return NextResponse.json({ error: 'Request cancelled.' }, { status: 499 });
+      }
       return buildAppResponse({
         patches: [],
         followUpQuestions: [],
         suggestedSection: detectSuggestedSection(cleanMessage),
         aiUnavailable: true,
+        timedOut,
       });
+    } finally {
+      if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+      req.signal?.removeEventListener('abort', onReqAbort);
     }
   } catch (err) {
     return NextResponse.json(

@@ -356,6 +356,25 @@ export function ResumeCopilotDrawer({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const abortInFlight = useCallback(() => {
+    if (timeoutRef.current !== null) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
+  }, []);
+
+  const handleClose = useCallback(() => {
+    abortInFlight();
+    onClose();
+  }, [abortInFlight, onClose]);
 
   const handleVoiceText = useCallback((chunk: string) => {
     setInput((prev) => (prev.trim() ? `${prev.trim()} ${chunk}` : chunk));
@@ -363,13 +382,22 @@ export function ResumeCopilotDrawer({
   const mic = useSpeechToText(handleVoiceText);
 
   useEffect(() => {
+    if (!open) {
+      abortInFlight();
+    }
+    return () => {
+      abortInFlight();
+    };
+  }, [open, abortInFlight]);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') handleClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, open]);
+  }, [handleClose, open]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -383,6 +411,15 @@ export function ResumeCopilotDrawer({
     const trimmed = text.trim();
     if (trimmed.length < 3 || loading) return;
     if (mic.listening) mic.stop();
+
+    abortInFlight();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    let didTimeout = false;
+    timeoutRef.current = setTimeout(() => {
+      didTimeout = true;
+      controller.abort();
+    }, 15_000);
 
     setError(null);
     const userMsg: ChatMessage = {
@@ -399,12 +436,14 @@ export function ResumeCopilotDrawer({
       const res = await fetch('/api/resumes/copilot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           message: trimmed,
           history: nextHistory.slice(-8).map((m) => ({ role: m.role, content: m.content })),
           resumeContext: buildSanitizedContext(doc),
         }),
       });
+      if (abortControllerRef.current !== controller) return;
       const data = (await res.json().catch(() => ({}))) as {
         statusMessage?: string;
         followUpQuestions?: string[];
@@ -412,6 +451,7 @@ export function ResumeCopilotDrawer({
         patches?: CopilotPatch[];
         error?: string;
       };
+      if (abortControllerRef.current !== controller) return;
       if (!res.ok) {
         setError(data.error || 'Could not reach Trace Copilot right now.');
         return;
@@ -432,9 +472,22 @@ export function ResumeCopilotDrawer({
       };
       setMessages((prev) => [...prev, assistantMsg]);
     } catch {
-      setError('Network error while contacting Trace Copilot.');
+      if (didTimeout) {
+        setError('Trace Copilot took too long to respond. Please try again or edit directly in the Studio.');
+      } else if (controller.signal.aborted || abortControllerRef.current !== controller) {
+        return;
+      } else {
+        setError('Network error while contacting Trace Copilot.');
+      }
     } finally {
-      setLoading(false);
+      if (timeoutRef.current !== null) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -483,7 +536,7 @@ export function ResumeCopilotDrawer({
       <button
         type="button"
         aria-label="Close Trace Copilot"
-        onClick={onClose}
+        onClick={handleClose}
         className="fixed inset-0 bg-obsidian/30 backdrop-blur-[1px]"
       />
 
@@ -509,10 +562,14 @@ export function ResumeCopilotDrawer({
             </div>
           </div>
           <div className="flex items-center gap-1.5">
-            {messages.length > 0 && (
+            {(messages.length > 0 || loading) && (
               <button
                 type="button"
-                onClick={() => setMessages([])}
+                onClick={() => {
+                  abortInFlight();
+                  setError(null);
+                  setMessages([]);
+                }}
                 className="h-7 px-2.5 rounded-full border border-outline bg-surface text-[11px] text-on-surface-variant hover:text-obsidian"
               >
                 Clear
@@ -520,7 +577,7 @@ export function ResumeCopilotDrawer({
             )}
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               aria-label="Close drawer"
               className="w-8 h-8 rounded-full border border-outline bg-surface inline-flex items-center justify-center text-on-surface-variant hover:text-obsidian"
             >
@@ -582,7 +639,7 @@ export function ResumeCopilotDrawer({
                             type="button"
                             onClick={() => {
                               onJumpSection(msg.suggestedSection!);
-                              onClose();
+                              handleClose();
                             }}
                             className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-primary/40 bg-primary-container/35 text-primary text-[11.5px] font-semibold hover:bg-primary-container"
                           >
