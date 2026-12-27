@@ -11,9 +11,19 @@ export async function GET(request: NextRequest) {
       ? rawNext
       : '/dashboard';
 
+  const rawForwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const isSafeHost =
+    Boolean(rawForwardedHost) &&
+    /^[a-zA-Z0-9.-]+(?::\d+)?$/.test(rawForwardedHost!) &&
+    !rawForwardedHost!.includes('..');
+  const origin =
+    process.env.NODE_ENV !== 'development' && isSafeHost
+      ? `https://${rawForwardedHost}`
+      : requestUrl.origin;
+
   if (code) {
     // Build the redirect response first so cookies can be written to it
-    const redirectUrl = new URL(next, request.url);
+    const redirectUrl = new URL(`${origin}${next}`);
     const response = NextResponse.redirect(redirectUrl);
 
     const supabase = createServerClient(
@@ -48,7 +58,7 @@ export async function GET(request: NextRequest) {
           .single();
 
         if (profile && profile.onboarding_completed === false) {
-          const onboardingResponse = NextResponse.redirect(new URL('/onboarding', request.url));
+          const onboardingResponse = NextResponse.redirect(new URL(`${origin}/onboarding`));
           response.cookies.getAll().forEach((cookie) => {
             onboardingResponse.cookies.set(cookie);
           });
@@ -60,5 +70,5 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.redirect(new URL('/login?error=expired_token', request.url));
+  return NextResponse.redirect(new URL(`${origin}/login?error=expired_token`));
 }
