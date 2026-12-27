@@ -2,8 +2,10 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Textarea } from '@/components/ui/FormControls';
+import { useSpeechToText } from '@/components/resume-builder/useSpeechToText';
+import { useVoicePlayback } from '@/hooks/useVoicePlayback';
 
 const STAGES = ['1. Intro', '2. Resume Deep Dive', '3. Technical', '4. Scenario', '5. Behavioral', '6. Q&A'];
 const MIN_ANSWER_CHARS = 15;
@@ -94,6 +96,7 @@ export function ArenaRoomClient({
   const [voiceMode, setVoiceMode] = useState(initialMode === 'voice');
   const [muted, setMuted] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [interimSpeech, setInterimSpeech] = useState('');
   const [secondsLeft, setSecondsLeft] = useState(initialSecondsLeft ?? durationMinutes * 60);
   const [stageIdx, setStageIdx] = useState(() =>
     Math.min(
@@ -104,10 +107,23 @@ export function ArenaRoomClient({
   const [ending, setEnding] = useState(false);
   const [savedToDb, setSavedToDb] = useState(existingTranscript.length > 0);
   const [apiError, setApiError] = useState<string | null>(null);
+
+  const handleFinalTranscript = useCallback((chunk: string) => {
+    const clean = chunk.trim();
+    if (!clean) return;
+    setInput((prev) => (prev.trim() ? `${prev.trim()} ${clean}` : clean));
+  }, []);
+
+  const speech = useSpeechToText(handleFinalTranscript, setInterimSpeech);
+  const playback = useVoicePlayback(initialMode === 'voice');
+
+  const combinedInput = interimSpeech.trim()
+    ? `${input.trim()}${input.trim() ? ' ' : ''}${interimSpeech.trim()}`
+    : input.trim();
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
-  const trimmedLen = input.trim().length;
+  const trimmedLen = combinedInput.length;
   const isExpired = secondsLeft <= 0;
-  const isAnswerTooShort = !voiceMode && trimmedLen > 0 && trimmedLen < MIN_ANSWER_CHARS;
+  const isAnswerTooShort = trimmedLen > 0 && trimmedLen < MIN_ANSWER_CHARS;
 
   // Real ticking countdown timer from selected duration
   useEffect(() => {
@@ -118,23 +134,33 @@ export function ArenaRoomClient({
     return () => window.clearInterval(id);
   }, [secondsLeft > 0]);
 
-  const toggleVoiceMode = async () => {
+  const toggleVoiceMode = () => {
     setVoiceError(null);
     if (!voiceMode) {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        setVoiceError('Microphone API unavailable in this browser. Staying in text mode.');
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((t) => t.stop());
-        setVoiceMode(true);
-      } catch {
-        setVoiceError('Microphone permission denied or unavailable. Continuing in text mode.');
-      }
+      setVoiceMode(true);
+      playback.setEnabled(true);
     } else {
+      speech.stop();
+      playback.stop();
+      setInterimSpeech('');
       setVoiceMode(false);
     }
+  };
+
+  const toggleMicListening = () => {
+    setVoiceError(null);
+    if (speech.listening) {
+      speech.stop();
+      setMuted(true);
+      return;
+    }
+    playback.stop();
+    setMuted(false);
+    if (!speech.supported) {
+      setVoiceError('Web Speech API is unavailable in this browser. Type your answer below or switch to Text.');
+      return;
+    }
+    speech.start();
   };
 
   const ensureSession = async (): Promise<string | null> => {
@@ -182,6 +208,9 @@ export function ArenaRoomClient({
       );
       return;
     }
+    speech.stop();
+    playback.stop();
+    setInterimSpeech('');
     setEnding(true);
     try {
       const res = await fetch('/api/interview/evaluate', {
@@ -212,6 +241,9 @@ export function ArenaRoomClient({
 
   const handleStartFreshRound = async () => {
     setApiError(null);
+    speech.stop();
+    playback.stop();
+    setInterimSpeech('');
     setStartingFresh(true);
     try {
       const res = await fetch('/api/interview/start', {
@@ -220,7 +252,7 @@ export function ArenaRoomClient({
         body: JSON.stringify({
           applicationId,
           persona,
-          mode: 'text',
+          mode: voiceMode ? 'voice' : 'text',
           openingQuestion,
           durationMinutes,
           forceNew: true,
@@ -248,7 +280,6 @@ export function ArenaRoomClient({
       setStageIdx(1);
       setInput('');
       setSavedToDb(false);
-      setVoiceMode(false);
     } catch (err) {
       setApiError(
         `Network error starting fresh round: ${err instanceof Error ? err.message : 'Unknown error'}`
@@ -260,9 +291,12 @@ export function ArenaRoomClient({
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
-    const text = input.trim();
+    const text = combinedInput;
     if (isExpired || text.length < MIN_ANSWER_CHARS || sending) return;
 
+    speech.stop();
+    playback.stop();
+    setInterimSpeech('');
     setApiError(null);
     setSending(true);
 
@@ -311,6 +345,9 @@ export function ArenaRoomClient({
         },
       ]);
       setStageIdx((s) => Math.min(STAGES.length - 1, s + 1));
+      if (voiceMode && playback.enabled) {
+        playback.speak(replyText);
+      }
     } catch (err) {
       setApiError(`Network error sending turn: ${err instanceof Error ? err.message : 'Unknown error'}`);
     } finally {
@@ -399,9 +436,23 @@ export function ArenaRoomClient({
                 {m.stage}
               </span>
               {m.role === 'interviewer' && idx === messages.length - 1 && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-space-1 rounded-full bg-primary-container text-primary font-mono text-mono-xs">
-                  Active Probe
-                </span>
+                <div className="flex items-center gap-2">
+                  {voiceMode && playback.supported && (
+                    <button
+                      type="button"
+                      onClick={() => (playback.speaking ? playback.stop() : playback.speak(m.text))}
+                      className="inline-flex items-center gap-1 px-2.5 py-space-1 rounded-full border border-outline bg-surface hover:bg-surface-subtle font-label text-label-sm text-on-surface-variant"
+                    >
+                      <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                        {playback.speaking ? 'stop_circle' : 'volume_up'}
+                      </span>
+                      <span>{playback.speaking ? 'Stop audio' : 'Read aloud'}</span>
+                    </button>
+                  )}
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-space-1 rounded-full bg-primary-container text-primary font-mono text-mono-xs">
+                    Active Probe
+                  </span>
+                </div>
               )}
             </div>
             <p className="font-body text-body-md text-obsidian leading-relaxed text-pretty">
@@ -420,9 +471,9 @@ export function ArenaRoomClient({
             {apiError}
           </p>
         )}
-        {voiceError && (
+        {(voiceError || speech.error) && (
           <p className="mb-space-2 rounded-md border border-warning/40 bg-warning-container/60 px-3 py-1.5 text-[12px] text-on-warning-container">
-            {voiceError}
+            {voiceError || speech.error}
           </p>
         )}
         {isExpired && (
@@ -457,22 +508,93 @@ export function ArenaRoomClient({
         )}
         <form onSubmit={send} className="flex flex-col gap-space-3">
           {voiceMode ? (
-            <div className="flex items-center justify-between gap-space-4 py-space-2">
-              <div className="flex items-center gap-space-3">
-                <div className="w-10 h-10 rounded-full bg-primary-container text-primary flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                    graphic_eq
-                  </span>
+            <div className="flex flex-col gap-space-2">
+              <div className="flex flex-wrap items-center justify-between gap-space-3 py-space-1">
+                <div className="flex items-center gap-space-3">
+                  <div
+                    className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                      speech.listening
+                        ? 'bg-primary text-on-primary'
+                        : playback.speaking
+                          ? 'bg-primary-container text-primary'
+                          : 'bg-surface-subtle border border-outline text-on-surface-variant'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                      {speech.listening ? 'mic' : playback.speaking ? 'volume_up' : 'graphic_eq'}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-title text-title-sm text-obsidian">
+                      {speech.listening
+                        ? 'Listening… speak now'
+                        : playback.speaking
+                          ? 'AI Speaking…'
+                          : muted
+                            ? 'Mic paused — click Start Speaking or edit below'
+                            : 'Voice ready — click Start Speaking or edit below'}
+                    </span>
+                    <span className="font-body text-body-sm text-on-surface-variant">
+                      Live transcript is editable so you can fix acronyms before sending.
+                    </span>
+                  </div>
                 </div>
-                <div className="flex flex-col gap-space-1">
-                  <span className="font-title text-title-sm text-obsidian">
-                    {muted ? 'Microphone Muted' : 'Listening • Your turn to speak'}
-                  </span>
-                  <span className="font-body text-body-sm text-on-surface-variant">
-                    Live transcription streams automatically as you answer.
-                  </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isExpired}
+                    onClick={toggleMicListening}
+                    className={`h-9 px-3.5 rounded-full font-label text-label-sm inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 ${
+                      speech.listening
+                        ? 'bg-error-container border border-error/40 text-error'
+                        : 'bg-primary text-on-primary hover:bg-obsidian'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                      {speech.listening ? 'mic_off' : 'mic'}
+                    </span>
+                    <span>{speech.listening ? 'Pause Mic' : 'Start Speaking'}</span>
+                  </button>
+                  {playback.supported && (
+                    <button
+                      type="button"
+                      onClick={() => playback.setEnabled((prev) => !prev)}
+                      className="h-9 px-3 rounded-full border border-outline bg-surface hover:bg-surface-subtle font-label text-label-sm text-obsidian inline-flex items-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                        {playback.enabled ? 'volume_up' : 'volume_off'}
+                      </span>
+                      <span>{playback.enabled ? 'Voice Reply: On' : 'Voice Reply: Off'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
+
+              <Textarea
+                id="arena-voice-transcript"
+                name="arenaVoiceTranscript"
+                rows={3}
+                disabled={isExpired}
+                placeholder={
+                  isExpired
+                    ? 'Time expired — generate your report or start a fresh round.'
+                    : 'Your spoken answer appears here — or type/edit technical terms directly...'
+                }
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                className="resize-none disabled:opacity-60"
+              />
+              {interimSpeech.trim() && (
+                <p className="text-[12px] italic text-on-surface-variant">
+                  Hearing: {interimSpeech}
+                </p>
+              )}
+              {isAnswerTooShort && (
+                <p className="text-[11.5px] text-warning font-medium">
+                  Write at least {MIN_ANSWER_CHARS} characters to submit ({trimmedLen}/{MIN_ANSWER_CHARS})
+                </p>
+              )}
             </div>
           ) : (
             <div className="flex flex-col gap-1">
@@ -500,18 +622,6 @@ export function ArenaRoomClient({
 
           <div className="flex flex-wrap items-center justify-between gap-space-3 pt-space-2 border-t border-outline">
             <div className="flex items-center gap-space-3">
-              {voiceMode && (
-                <button
-                  type="button"
-                  onClick={() => setMuted((m) => !m)}
-                  className="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-variant hover:text-obsidian"
-                >
-                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-                    {muted ? 'mic' : 'mic_off'}
-                  </span>
-                  <span>{muted ? 'Unmute Mic' : 'Mute Mic'}</span>
-                </button>
-              )}
               <button
                 type="button"
                 disabled={isExpired}
@@ -530,7 +640,7 @@ export function ArenaRoomClient({
 
             <button
               type="submit"
-              disabled={sending || isExpired || (!voiceMode && trimmedLen < MIN_ANSWER_CHARS)}
+              disabled={sending || isExpired || trimmedLen < MIN_ANSWER_CHARS}
               className="h-10 px-space-5 rounded-full bg-obsidian text-on-obsidian hover:bg-primary font-label text-label-sm transition-colors duration-state-change disabled:opacity-40"
             >
               {sending ? 'Sending…' : 'Finish Turn ↵'}

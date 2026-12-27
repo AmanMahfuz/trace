@@ -25,6 +25,37 @@ export function ArenaSetupClient({
   const [persona, setPersona] = useState<'technical_lead' | 'founder' | 'recruiter'>('technical_lead');
   const [mode, setMode] = useState<'text' | 'voice'>('text');
   const [length, setLength] = useState<'10' | '15' | '30'>('10');
+  const [micStatus, setMicStatus] = useState<'idle' | 'checking' | 'ready' | 'fallback' | 'denied'>('idle');
+  const [micNote, setMicNote] = useState('Click Test Mic to check microphone access and live speech recognition.');
+
+  const runMicCheck = async () => {
+    setMicStatus('checking');
+    setMicNote('Checking microphone access…');
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMicStatus('denied');
+      setMicNote('Microphone API unavailable in this browser — you can still type in Voice mode or switch to Text.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+      const w = window as unknown as {
+        SpeechRecognition?: unknown;
+        webkitSpeechRecognition?: unknown;
+      };
+      const hasSpeech = Boolean(w.SpeechRecognition || w.webkitSpeechRecognition);
+      if (hasSpeech) {
+        setMicStatus('ready');
+        setMicNote('Microphone verified · Live speech transcription ready');
+      } else {
+        setMicStatus('fallback');
+        setMicNote('Microphone active, but this browser lacks Web Speech API — you can still type or switch to Text.');
+      }
+    } catch {
+      setMicStatus('denied');
+      setMicNote('Microphone permission denied or unavailable — you can still type in Voice mode or switch to Text.');
+    }
+  };
 
   const personas = [
     {
@@ -218,18 +249,53 @@ export function ArenaSetupClient({
           </div>
 
           {mode === 'voice' && (
-            <div className="rounded-md border border-outline bg-surface-subtle px-space-4 py-space-3 flex items-center justify-between gap-space-3">
-              <div className="flex items-center gap-space-2">
-                <span className="material-symbols-outlined text-[18px] text-success" aria-hidden="true">
+            <div className="rounded-md border border-outline bg-surface-subtle px-space-4 py-space-3 flex flex-wrap items-center justify-between gap-space-3">
+              <div className="flex items-center gap-space-2 min-w-0 flex-1">
+                <span
+                  className={`material-symbols-outlined text-[18px] shrink-0 ${
+                    micStatus === 'ready'
+                      ? 'text-success'
+                      : micStatus === 'denied' || micStatus === 'fallback'
+                        ? 'text-warning'
+                        : 'text-primary'
+                  }`}
+                  aria-hidden="true"
+                >
                   mic
                 </span>
                 <span className="font-body text-body-sm text-obsidian">
-                  Default System Microphone • Input level nominal
+                  {micNote}
                 </span>
               </div>
-              <span className="px-space-2 py-space-1 rounded-full bg-success-container text-on-success-container font-caption text-caption-xs">
-                Ready
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`px-space-2 py-space-1 rounded-full font-caption text-caption-xs ${
+                    micStatus === 'ready'
+                      ? 'bg-success-container text-on-success-container'
+                      : micStatus === 'denied' || micStatus === 'fallback'
+                        ? 'bg-warning-container text-on-warning-container'
+                        : 'bg-surface border border-outline text-on-surface-variant'
+                  }`}
+                >
+                  {micStatus === 'ready'
+                    ? 'Ready'
+                    : micStatus === 'checking'
+                      ? 'Checking…'
+                      : micStatus === 'fallback'
+                        ? 'Text Fallback'
+                        : micStatus === 'denied'
+                          ? 'Unavailable'
+                          : 'Untested'}
+                </span>
+                <button
+                  type="button"
+                  disabled={micStatus === 'checking'}
+                  onClick={() => void runMicCheck()}
+                  className="h-8 px-3 rounded-full border border-outline bg-surface hover:bg-primary-container/30 font-label text-label-sm text-obsidian disabled:opacity-50 transition-colors"
+                >
+                  {micStatus === 'checking' ? 'Testing…' : 'Test Mic'}
+                </button>
+              </div>
             </div>
           )}
         </section>

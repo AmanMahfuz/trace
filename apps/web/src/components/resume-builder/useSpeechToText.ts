@@ -35,17 +35,25 @@ function getSpeechConstructor(): SpeechCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-export function useSpeechToText(onFinalTranscript: (text: string) => void) {
+export function useSpeechToText(
+  onFinalTranscript: (text: string) => void,
+  onInterimTranscript?: (text: string) => void
+) {
   const [supported, setSupported] = useState(false);
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const recRef = useRef<MinimalSpeechRecognition | null>(null);
   const callbackRef = useRef(onFinalTranscript);
+  const interimCallbackRef = useRef(onInterimTranscript);
 
   useEffect(() => {
     callbackRef.current = onFinalTranscript;
   }, [onFinalTranscript]);
+
+  useEffect(() => {
+    interimCallbackRef.current = onInterimTranscript;
+  }, [onInterimTranscript]);
 
   useEffect(() => {
     setSupported(getSpeechConstructor() !== null);
@@ -65,6 +73,7 @@ export function useSpeechToText(onFinalTranscript: (text: string) => void) {
     } catch {
       // ignore
     }
+    interimCallbackRef.current?.('');
     setListening(false);
   }, []);
 
@@ -84,21 +93,26 @@ export function useSpeechToText(onFinalTranscript: (text: string) => void) {
     try {
       const rec = new Ctor();
       rec.continuous = true;
-      rec.interimResults = false;
+      rec.interimResults = Boolean(interimCallbackRef.current);
       rec.lang = typeof navigator !== 'undefined' ? navigator.language || 'en-IN' : 'en-IN';
 
       rec.onresult = (event) => {
-        const chunks: string[] = [];
+        const finalChunks: string[] = [];
+        const interimChunks: string[] = [];
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
-          if (res?.isFinal && res[0]?.transcript) {
-            chunks.push(res[0].transcript.trim());
+          const text = res?.[0]?.transcript?.trim();
+          if (!text) continue;
+          if (res.isFinal) {
+            finalChunks.push(text);
+          } else {
+            interimChunks.push(text);
           }
         }
-        const joined = chunks.filter(Boolean).join(' ');
-        if (joined) {
-          callbackRef.current(joined);
+        if (finalChunks.length > 0) {
+          callbackRef.current(finalChunks.join(' '));
         }
+        interimCallbackRef.current?.(interimChunks.join(' '));
       };
 
       rec.onerror = (event) => {
@@ -108,10 +122,12 @@ export function useSpeechToText(onFinalTranscript: (text: string) => void) {
         } else if (code !== 'no-speech' && code !== 'aborted') {
           setError('Voice recognition stopped unexpectedly. Please try again.');
         }
+        interimCallbackRef.current?.('');
         setListening(false);
       };
 
       rec.onend = () => {
+        interimCallbackRef.current?.('');
         setListening(false);
       };
 

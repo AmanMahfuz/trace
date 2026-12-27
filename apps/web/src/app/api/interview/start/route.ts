@@ -9,6 +9,7 @@ const StartInterviewSchema = z.object({
   applicationId: z.string().uuid(),
   persona: z.enum(['recruiter', 'technical_lead', 'founder']).default('technical_lead'),
   mode: z.enum(['text', 'voice']).optional(),
+  liveAudio: z.boolean().optional(),
   openingQuestion: z.string().trim().min(1).max(2000).optional(),
   durationMinutes: z.number().int().min(5).max(120).optional(),
   forceNew: z.boolean().optional(),
@@ -33,8 +34,15 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
-  const { applicationId, persona, mode, openingQuestion, durationMinutes, forceNew } =
-    parsedBody.data;
+  const {
+    applicationId,
+    persona,
+    mode,
+    liveAudio,
+    openingQuestion,
+    durationMinutes,
+    forceNew,
+  } = parsedBody.data;
 
   // Verify application ownership via RLS (keep diagnostic fields server-side only)
   const { data: app, error: appError } = await supabase
@@ -48,8 +56,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Application not found' }, { status: 404 });
   }
 
-  // Text-mode sparring is free and resumes an existing in-progress session if present (and not expired with <2 turns)
-  if (mode === 'text') {
+  // Text sparring and browser voice sparring (STT/TTS) are free and resume an existing in-progress session (if not expired with <2 turns).
+  // Paid credit debit + Gemini Live ephemeral token only runs when liveAudio=true (or legacy callers omitting mode).
+  if (mode === 'text' || (mode === 'voice' && !liveAudio)) {
     const durationSec = (durationMinutes ?? 15) * 60;
     const seededTranscript = openingQuestion
       ? [{ role: 'interviewer' as const, text: openingQuestion, timestamp: new Date().toISOString() }]
@@ -100,7 +109,7 @@ export async function POST(req: Request) {
         application_id: app.id,
         user_id: user.id,
         persona,
-        mode: 'full-round',
+        mode: mode === 'voice' ? 'voice' : 'full-round',
         transcript_json: seededTranscript,
       })
       .select('id')
