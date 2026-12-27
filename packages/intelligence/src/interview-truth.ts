@@ -32,6 +32,174 @@ export interface InterviewTruthPromptContext {
   credibilityWarnings: Array<{ code: string; where: string; quote?: string; question: string }>;
 }
 
+export interface InterviewStageDefinition {
+  index: number;
+  label: string;
+  focus: string;
+}
+
+export const INTERVIEW_STAGES: readonly InterviewStageDefinition[] = [
+  {
+    index: 0,
+    label: '1. Resume Deep Dive',
+    focus: 'Drill into the concrete implementation details of the candidate\'s opening project or verified claim.',
+  },
+  {
+    index: 1,
+    label: '2. Technical Depth',
+    focus: 'Challenge underlying architecture, data model, or mechanism trade-offs mentioned in their last answer.',
+  },
+  {
+    index: 2,
+    label: '3. Edge Cases & Failures',
+    focus: 'Probe failure modes, concurrency, error handling, or how they tested/validated their work.',
+  },
+  {
+    index: 3,
+    label: '4. JD Gap Check',
+    focus: 'Test first-principles reasoning on an unresolved JD gap or listed-only skill without assuming production experience.',
+  },
+  {
+    index: 4,
+    label: '5. Trade-offs & Ownership',
+    focus: 'Ask what specific part they personally owned, what they would change today, and how they measured impact.',
+  },
+  {
+    index: 5,
+    label: '6. Closing',
+    focus: 'Wrap up crisply with zero flattery and no new technical question.',
+  },
+] as const;
+
+export interface InterviewProbe {
+  probe_id: string;
+  kind: 'verified_gap' | 'metric' | 'listed_skill' | 'true_gap' | 'claim';
+  target: string;
+  where: string;
+}
+
+export interface VerifiedProbeVerdict {
+  probe_id: string;
+  kind: InterviewProbe['kind'];
+  target: string;
+  where: string;
+  verdict: 'defended' | 'partial' | 'failed' | 'not_asked';
+  candidate_quote: string;
+  reason: string;
+}
+
+export interface ScoredProbeVerdictsResult {
+  probe_verdicts: VerifiedProbeVerdict[];
+  claim_defense_score: number | null;
+  gap_handling_score: number | null;
+  overall_score: number | null;
+  claims_defended_count: number;
+  claims_evaluated_count: number;
+  answered_turns: number;
+  is_early_read: boolean;
+}
+
+function normalizeForQuoteMatch(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201c\u201d]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Deterministically validates evaluator probe verdicts against the candidate's
+ * persisted answers only. Any non-not_asked verdict without a verbatim quote
+ * present in the candidate transcript is downgraded to `not_asked`.
+ */
+export function verifyAndScoreProbeVerdicts(
+  probes: InterviewProbe[],
+  rawVerdicts: Array<{
+    probe_id: string;
+    verdict: 'defended' | 'partial' | 'failed' | 'not_asked';
+    candidate_quote?: string;
+    reason?: string;
+  }>,
+  candidateTurns: string[]
+): ScoredProbeVerdictsResult {
+  const probeMap = new Map(probes.map((p) => [p.probe_id, p]));
+  const normalizedCorpus = normalizeForQuoteMatch(candidateTurns.join(' '));
+  const rawById = new Map(rawVerdicts.map((v) => [v.probe_id, v]));
+
+  const verified: VerifiedProbeVerdict[] = [];
+  let claimPoints = 0;
+  let claimCount = 0;
+  let claimsDefended = 0;
+  let gapPoints = 0;
+  let gapCount = 0;
+
+  for (const probe of probes) {
+    const raw = rawById.get(probe.probe_id);
+    if (!raw || raw.verdict === 'not_asked' || !probeMap.has(probe.probe_id)) {
+      verified.push({
+        ...probe,
+        verdict: 'not_asked',
+        candidate_quote: '',
+        reason: raw?.reason?.trim() || 'Not covered in this round.',
+      });
+      continue;
+    }
+
+    const quote = (raw.candidate_quote ?? '').trim();
+    const normQuote = normalizeForQuoteMatch(quote);
+    const quoteVerified =
+      normQuote.length >= 6 && normalizedCorpus.includes(normQuote);
+
+    if (!quoteVerified) {
+      verified.push({
+        ...probe,
+        verdict: 'not_asked',
+        candidate_quote: '',
+        reason: 'No verbatim candidate quote verified in transcript.',
+      });
+      continue;
+    }
+
+    const points = raw.verdict === 'defended' ? 1 : raw.verdict === 'partial' ? 0.5 : 0;
+    if (probe.kind === 'true_gap') {
+      gapPoints += points;
+      gapCount += 1;
+    } else {
+      claimPoints += points;
+      claimCount += 1;
+      if (raw.verdict === 'defended') {
+        claimsDefended += 1;
+      }
+    }
+
+    verified.push({
+      ...probe,
+      verdict: raw.verdict,
+      candidate_quote: quote,
+      reason: (raw.reason ?? '').trim(),
+    });
+  }
+
+  const totalCount = claimCount + gapCount;
+  const claimScore = claimCount > 0 ? Math.round((claimPoints / claimCount) * 100) : null;
+  const gapScore = gapCount > 0 ? Math.round((gapPoints / gapCount) * 100) : null;
+  const overallScore =
+    totalCount > 0 ? Math.round(((claimPoints + gapPoints) / totalCount) * 100) : null;
+  const answeredTurns = candidateTurns.length;
+
+  return {
+    probe_verdicts: verified,
+    claim_defense_score: claimScore,
+    gap_handling_score: gapScore,
+    overall_score: overallScore,
+    claims_defended_count: claimsDefended,
+    claims_evaluated_count: claimCount,
+    answered_turns: answeredTurns,
+    is_early_read: answeredTurns < 4 || totalCount < 2,
+  };
+}
+
 export interface InterviewTruthAgenda {
   tailoredResume: ResumeDocument;
   matchedSkills: string[];
@@ -39,6 +207,7 @@ export interface InterviewTruthAgenda {
   truthFlags: TruthFlag[];
   truthContext: InterviewTruthPromptContext;
   agendaItems: TruthAgendaItem[];
+  probes: InterviewProbe[];
   openingQuestion: string;
   topProjectName?: string;
 }
@@ -352,6 +521,48 @@ export function buildInterviewTruthAgenda(input: {
     openingQuestion = `For ${role} at ${company}, walk me through ${anchorTitle}—why you chose the stack you did, and one trade-off you would revisit today.`;
   }
 
+  const probes: InterviewProbe[] = [];
+  verifiedGapClaims.slice(0, 4).forEach((v, idx) => {
+    probes.push({
+      probe_id: `gap_${idx}`,
+      kind: 'verified_gap',
+      target: v.skill,
+      where: v.where,
+    });
+  });
+  metricsToDefend.slice(0, 4).forEach((m, idx) => {
+    probes.push({
+      probe_id: `metric_${idx}`,
+      kind: 'metric',
+      target: m.quote,
+      where: m.where,
+    });
+  });
+  listedOnlySkills.slice(0, 3).forEach((skill, idx) => {
+    probes.push({
+      probe_id: `listed_${idx}`,
+      kind: 'listed_skill',
+      target: skill,
+      where: 'Skills list',
+    });
+  });
+  unresolvedGaps.slice(0, 4).forEach((gapSkill, idx) => {
+    probes.push({
+      probe_id: `jd_gap_${idx}`,
+      kind: 'true_gap',
+      target: gapSkill,
+      where: 'Job description gap',
+    });
+  });
+  if (probes.filter((p) => p.kind !== 'true_gap').length === 0) {
+    probes.unshift({
+      probe_id: 'claim_0',
+      kind: 'claim',
+      target: topWorkLabel,
+      where: anchorTitle,
+    });
+  }
+
   return {
     tailoredResume,
     matchedSkills,
@@ -364,6 +575,7 @@ export function buildInterviewTruthAgenda(input: {
       credibilityWarnings,
     },
     agendaItems,
+    probes,
     openingQuestion,
     topProjectName,
   };

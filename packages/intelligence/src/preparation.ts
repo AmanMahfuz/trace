@@ -650,6 +650,10 @@ export function reconcilePrepWithEvaluation(params: {
 }): PreparationPlan {
   const { plan, evaluation, sessionId, evaluatedAt = new Date().toISOString() } = params;
 
+  const activeVerdicts = (evaluation.probe_verdicts ?? []).filter(
+    (v) => v.verdict !== 'not_asked' && v.target
+  );
+
   // Exclude question_asked from weaknessTexts: interviewer questions must never
   // independently mark a skill as needs_work when candidate answer evidence is absent.
   const weaknessTexts = [
@@ -660,6 +664,62 @@ export function reconcilePrepWithEvaluation(params: {
 
   const updatedDrills: PreparationDrill[] = plan.drills.map((drill) => {
     const targetSkills = parseTargetSkills(drill.target_skill);
+
+    if (targetSkills.length > 0 && activeVerdicts.length > 0) {
+      const verdictHits = targetSkills.map((skill) => {
+        const skillNorm = normalizeSkillName(skill).toLowerCase();
+        const matching = activeVerdicts.filter((v) => {
+          const targetNorm = normalizeSkillName(v.target ?? '').toLowerCase();
+          return (
+            targetNorm === skillNorm ||
+            containsSkillToken(v.target ?? '', skill)
+          );
+        });
+        return { skill, matching };
+      });
+      const anyMatched = verdictHits.some((h) => h.matching.length > 0);
+      if (anyMatched) {
+        const failed = verdictHits.find((h) => h.matching.some((m) => m.verdict === 'failed'));
+        if (failed) {
+          const v = failed.matching.find((m) => m.verdict === 'failed')!;
+          return {
+            ...drill,
+            competency_status: 'needs_work',
+            verified_by_session_id: sessionId,
+            evidence_summary: v.reason || `Failed probe for ${failed.skill}`,
+            last_evaluated_at: evaluatedAt,
+          };
+        }
+        const allDefended = verdictHits.every((h) =>
+          h.matching.some((m) => m.verdict === 'defended')
+        );
+        if (allDefended) {
+          const first = verdictHits[0].matching.find((m) => m.verdict === 'defended')!;
+          return {
+            ...drill,
+            competency_status: 'demonstrated',
+            verified_by_session_id: sessionId,
+            evidence_summary: first.reason || `Defended probe for ${targetSkills.join(', ')}`,
+            last_evaluated_at: evaluatedAt,
+          };
+        }
+        const firstPartial = verdictHits.flatMap((h) => h.matching)[0];
+        return {
+          ...drill,
+          competency_status:
+            drill.competency_status === 'demonstrated'
+              ? 'needs_reassessment'
+              : drill.competency_status,
+          verified_by_session_id: sessionId,
+          evidence_summary:
+            firstPartial?.reason || `Partial defense for ${targetSkills.join(', ')}`,
+          last_evaluated_at: evaluatedAt,
+        };
+      }
+      // Structured probe_verdicts exist and none targeted this drill's skill:
+      // preserve prior competency status instead of letting unrelated prose flip it.
+      return drill;
+    }
 
     if (targetSkills.length > 0) {
       // Evaluate each target skill independently across weaknesses and strengths

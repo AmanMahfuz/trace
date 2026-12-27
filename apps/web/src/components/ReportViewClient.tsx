@@ -9,6 +9,22 @@ export interface ReportTruthCheckItem {
   detail: string;
 }
 
+export interface ReportResumeTarget {
+  kind: 'project' | 'experience';
+  index: number;
+  label: string;
+}
+
+export interface ReportProbeVerdict {
+  probe_id: string;
+  kind?: string;
+  target?: string;
+  where?: string;
+  verdict: 'defended' | 'partial' | 'failed' | 'not_asked';
+  candidate_quote?: string;
+  reason?: string;
+}
+
 interface ExtractedBullet {
   bullet: string;
   source_quote: string;
@@ -19,6 +35,9 @@ export interface ReportViewClientProps {
   applicationId: string;
   sessionId?: string | null;
   baseResumeId?: string | null;
+  resumeTargets?: ReportResumeTarget[];
+  evaluatedAtLabel?: string | null;
+  resumeEditedSinceSession?: boolean;
   companyName: string;
   roleTitle: string;
   personaLabel: string;
@@ -37,6 +56,12 @@ export interface ReportViewClientProps {
       critique: string;
       stronger_framing: string;
     }>;
+    probe_verdicts?: ReportProbeVerdict[];
+    answered_turns?: number;
+    is_early_read?: boolean;
+    claims_defended_count?: number;
+    claims_evaluated_count?: number;
+    evaluated_resume_updated_at?: string;
     recommendation?: string;
     strengths?: string[];
     gaps?: string[];
@@ -48,6 +73,9 @@ export function ReportViewClient({
   applicationId,
   sessionId = null,
   baseResumeId = null,
+  resumeTargets = [],
+  evaluatedAtLabel = null,
+  resumeEditedSinceSession = false,
   companyName,
   roleTitle,
   personaLabel,
@@ -63,10 +91,96 @@ export function ReportViewClient({
   const [extractRejectedCount, setExtractRejectedCount] = useState(0);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [selectedTargetByIdx, setSelectedTargetByIdx] = useState<Record<number, string>>({});
+  const [applyingIdx, setApplyingIdx] = useState<number | null>(null);
+  const [addedBullets, setAddedBullets] = useState<
+    Record<number, { targetKind: 'project' | 'experience'; targetIndex: number; targetLabel: string }>
+  >({});
+  const [applyBulletError, setApplyBulletError] = useState<string | null>(null);
+
   const userTurns = transcript.filter((t) => t.role === 'user');
   const hasSession = transcript.length > 0;
   const overallScore =
     typeof evaluation?.overall_score === 'number' ? evaluation.overall_score : null;
+  const answeredCount = evaluation?.answered_turns ?? userTurns.length;
+  const isEarlyRead =
+    hasSession && overallScore !== null && Boolean(evaluation?.is_early_read || answeredCount < 4);
+  const evaluatedProbes = (evaluation?.probe_verdicts ?? []).filter(
+    (p) => p.verdict !== 'not_asked'
+  );
+  const hasClaimCount =
+    typeof evaluation?.claims_evaluated_count === 'number' &&
+    evaluation.claims_evaluated_count > 0;
+
+  const pickDefaultTargetKey = (suggestedSection: 'project' | 'experience'): string => {
+    const match =
+      resumeTargets.find((t) => t.kind === suggestedSection) ?? resumeTargets[0];
+    return match ? `${match.kind}:${match.index}` : '';
+  };
+
+  const handleApplyExtractedBullet = async (
+    item: ExtractedBullet,
+    idx: number,
+    action: 'add' | 'undo'
+  ) => {
+    if (!baseResumeId) return;
+    setApplyBulletError(null);
+    setApplyingIdx(idx);
+    try {
+      const existing = addedBullets[idx];
+      let targetKind: 'project' | 'experience';
+      let targetIndex: number;
+      if (action === 'undo' && existing) {
+        targetKind = existing.targetKind;
+        targetIndex = existing.targetIndex;
+      } else {
+        const key = selectedTargetByIdx[idx] || pickDefaultTargetKey(item.suggested_section);
+        const [k, iStr] = key.split(':');
+        targetKind = k === 'experience' ? 'experience' : 'project';
+        targetIndex = Number(iStr || 0);
+      }
+
+      const res = await fetch('/api/resumes/apply-bullet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          resumeId: baseResumeId,
+          targetKind,
+          targetIndex,
+          bullet: item.bullet,
+          action,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        targetLabel?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setApplyBulletError(data.error || `Could not update resume (HTTP ${res.status}).`);
+        return;
+      }
+      if (action === 'add') {
+        setAddedBullets((prev) => ({
+          ...prev,
+          [idx]: {
+            targetKind,
+            targetIndex,
+            targetLabel: data.targetLabel || `${targetKind} #${targetIndex + 1}`,
+          },
+        }));
+      } else {
+        setAddedBullets((prev) => {
+          const copy = { ...prev };
+          delete copy[idx];
+          return copy;
+        });
+      }
+    } catch {
+      setApplyBulletError('Network error while updating your resume. Please try again.');
+    } finally {
+      setApplyingIdx(null);
+    }
+  };
 
   const handleExtractBullets = async () => {
     if (!sessionId || extractingBullets) return;
@@ -182,23 +296,31 @@ export function ReportViewClient({
             className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-px bg-outline border border-outline items-stretch"
           >
             <div className="bg-surface p-space-5 flex flex-col justify-between gap-space-2 h-full">
-              <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
-                Session Status
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-mono-xs text-muted uppercase tracking-wider">
+                  {hasClaimCount ? 'Claims Defended' : 'Session Status'}
+                </span>
+                {isEarlyRead && (
+                  <span className="px-2 py-0.5 rounded-full bg-warning-container text-on-warning-container font-mono text-[10px] font-semibold uppercase">
+                    Early read
+                  </span>
+                )}
+              </div>
               <span className="font-headline text-headline-lg text-obsidian tabular-nums">
-                {overallScore !== null
-                  ? `${Math.round(overallScore)} / 100`
-                  : hasSession
-                    ? `${userTurns.length} Turn${userTurns.length === 1 ? '' : 's'}`
-                    : 'Not started'}
+                {hasClaimCount
+                  ? `${evaluation!.claims_defended_count} / ${evaluation!.claims_evaluated_count}`
+                  : overallScore !== null
+                    ? `${Math.round(overallScore)} / 100`
+                    : hasSession
+                      ? `${userTurns.length} Turn${userTurns.length === 1 ? '' : 's'}`
+                      : 'Not started'}
               </span>
               <p className="font-body text-body-sm text-on-surface-variant">
-                {evaluation?.recommendation ||
-                  (overallScore !== null
-                    ? 'Completed · Practice feedback'
-                    : hasSession
-                      ? 'Transcript recorded (in progress)'
-                      : 'Complete a mock interview to generate a score')}
+                {overallScore !== null
+                  ? `based on ${answeredCount} answer${answeredCount === 1 ? '' : 's'}${hasClaimCount ? ` · ${Math.round(overallScore)}% overall` : ''}`
+                  : hasSession
+                    ? 'Transcript recorded (in progress)'
+                    : 'Complete a mock interview to generate a score'}
               </p>
             </div>
 
@@ -241,6 +363,64 @@ export function ReportViewClient({
               </p>
             </div>
           </section>
+
+          {hasSession && resumeEditedSinceSession && (
+            <div className="rounded-lg border border-warning/40 bg-warning-container/40 px-4 py-2.5 text-[12.5px] text-on-warning-container">
+              Evaluated against the resume version from{' '}
+              <strong>{evaluatedAtLabel || 'this session'}</strong>. Your resume has been edited since — run a new round to grade the updated claims.
+            </div>
+          )}
+
+          {evaluatedProbes.length > 0 && (
+            <section className="rounded-lg border border-outline bg-surface p-space-5 flex flex-col gap-space-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-title text-title-sm text-obsidian">
+                  Probe-by-Probe Verdicts ({evaluatedProbes.length})
+                </h2>
+                <span className="font-mono text-mono-xs text-on-surface-variant">
+                  Verified with verbatim quotes from your answers
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {evaluatedProbes.map((p) => {
+                  const badgeStyle =
+                    p.verdict === 'defended'
+                      ? 'bg-success-container text-on-success-container'
+                      : p.verdict === 'partial'
+                        ? 'bg-warning-container text-on-warning-container'
+                        : 'bg-error-container text-on-error-container';
+                  return (
+                    <article
+                      key={p.probe_id}
+                      className="rounded-md border border-outline bg-surface-subtle p-space-4 flex flex-col gap-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-mono-xs text-primary uppercase tracking-wider">
+                          {p.target || p.probe_id}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-mono text-[10px] font-semibold uppercase ${badgeStyle}`}
+                        >
+                          {p.verdict}
+                        </span>
+                      </div>
+                      {p.where && (
+                        <p className="text-[11.5px] text-on-surface-variant">{p.where}</p>
+                      )}
+                      {p.reason && (
+                        <p className="text-[12.5px] text-obsidian leading-snug">{p.reason}</p>
+                      )}
+                      {p.candidate_quote && (
+                        <p className="rounded border border-outline bg-surface px-2.5 py-1.5 font-mono text-[11px] text-on-surface-variant">
+                          Candidate said: &ldquo;{p.candidate_quote}&rdquo;
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {truthChecks.length > 0 && (
             <section className="rounded-lg border border-outline bg-surface-subtle p-space-5 flex flex-col gap-space-3">
@@ -314,31 +494,92 @@ export function ReportViewClient({
                     </p>
                   ) : (
                     <>
-                      {extractedBullets.map((item, idx) => (
-                        <div
-                          key={`ext-${idx}`}
-                          className="rounded-md border border-outline bg-surface-subtle p-space-4 flex flex-col gap-2"
+                      {applyBulletError && (
+                        <p
+                          role="alert"
+                          className="rounded-md border border-error/40 bg-error-container px-3 py-2 text-[12px] text-on-error-container"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="px-2 py-0.5 rounded-full bg-primary-container text-primary font-mono text-mono-xs uppercase">
-                              {item.suggested_section}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyBullet(item.bullet, idx)}
-                              className="px-2.5 py-1 rounded border border-outline bg-surface hover:bg-surface-subtle font-label text-label-sm text-obsidian"
-                            >
-                              {copiedIdx === idx ? 'Copied' : 'Copy bullet'}
-                            </button>
+                          {applyBulletError}
+                        </p>
+                      )}
+                      {extractedBullets.map((item, idx) => {
+                        const addedInfo = addedBullets[idx];
+                        const selectedKey =
+                          selectedTargetByIdx[idx] || pickDefaultTargetKey(item.suggested_section);
+                        return (
+                          <div
+                            key={`ext-${idx}`}
+                            className="rounded-md border border-outline bg-surface-subtle p-space-4 flex flex-col gap-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="px-2 py-0.5 rounded-full bg-primary-container text-primary font-mono text-mono-xs uppercase">
+                                {item.suggested_section}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {baseResumeId && resumeTargets.length > 0 ? (
+                                  addedInfo ? (
+                                    <button
+                                      type="button"
+                                      disabled={applyingIdx === idx}
+                                      onClick={() => void handleApplyExtractedBullet(item, idx, 'undo')}
+                                      className="px-3 py-1 rounded border border-outline bg-success-container text-on-success-container font-label text-label-sm disabled:opacity-50"
+                                    >
+                                      {applyingIdx === idx
+                                        ? 'Undoing…'
+                                        : `Added to ${addedInfo.targetLabel} · Undo`}
+                                    </button>
+                                  ) : (
+                                    <>
+                                      <select
+                                        aria-label={`Target section for bullet ${idx + 1}`}
+                                        value={selectedKey}
+                                        onChange={(e) =>
+                                          setSelectedTargetByIdx((prev) => ({
+                                            ...prev,
+                                            [idx]: e.target.value,
+                                          }))
+                                        }
+                                        className="h-8 max-w-[200px] rounded border border-outline bg-surface px-2 text-[12px] text-obsidian"
+                                      >
+                                        {resumeTargets.map((t) => (
+                                          <option
+                                            key={`${t.kind}:${t.index}`}
+                                            value={`${t.kind}:${t.index}`}
+                                          >
+                                            {t.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <button
+                                        type="button"
+                                        disabled={applyingIdx === idx}
+                                        onClick={() => void handleApplyExtractedBullet(item, idx, 'add')}
+                                        className="h-8 px-3 rounded bg-primary text-on-primary hover:bg-obsidian font-label text-label-sm disabled:opacity-50 transition-colors"
+                                      >
+                                        {applyingIdx === idx ? 'Adding…' : 'Add to this project'}
+                                      </button>
+                                    </>
+                                  )
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopyBullet(item.bullet, idx)}
+                                    className="px-2.5 py-1 rounded border border-outline bg-surface hover:bg-surface-subtle font-label text-label-sm text-obsidian"
+                                  >
+                                    {copiedIdx === idx ? 'Copied' : 'Copy bullet'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <p className="font-body text-body-sm text-obsidian font-medium">
+                              {item.bullet}
+                            </p>
+                            <p className="font-mono text-mono-xs text-on-surface-variant">
+                              Based on: &ldquo;{item.source_quote}&rdquo;
+                            </p>
                           </div>
-                          <p className="font-body text-body-sm text-obsidian font-medium">
-                            {item.bullet}
-                          </p>
-                          <p className="font-mono text-mono-xs text-on-surface-variant">
-                            Based on: &ldquo;{item.source_quote}&rdquo;
-                          </p>
-                        </div>
-                      ))}
+                        );
+                      })}
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-on-surface-variant">
                         <span>
                           {extractRejectedCount > 0

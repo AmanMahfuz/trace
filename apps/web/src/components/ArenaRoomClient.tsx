@@ -6,8 +6,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { Textarea } from '@/components/ui/FormControls';
 import { useSpeechToText } from '@/components/resume-builder/useSpeechToText';
 import { useVoicePlayback } from '@/hooks/useVoicePlayback';
+import { INTERVIEW_STAGES } from '@/lib/intelligence/interview-truth';
 
-const STAGES = ['1. Intro', '2. Resume Deep Dive', '3. Technical', '4. Scenario', '5. Behavioral', '6. Q&A'];
+const STAGES = INTERVIEW_STAGES.map((s) => s.label);
 const MIN_ANSWER_CHARS = 15;
 
 export interface ArenaRoomClientProps {
@@ -101,7 +102,7 @@ export function ArenaRoomClient({
   const [stageIdx, setStageIdx] = useState(() =>
     Math.min(
       STAGES.length - 1,
-      1 + existingTranscript.filter((t) => t.role === 'user').length
+      existingTranscript.filter((t) => t.role === 'user').length
     )
   );
   const [ending, setEnding] = useState(false);
@@ -277,7 +278,7 @@ export function ArenaRoomClient({
         },
       ]);
       setSecondsLeft(durationMinutes * 60);
-      setStageIdx(1);
+      setStageIdx(0);
       setInput('');
       setSavedToDb(false);
     } catch (err) {

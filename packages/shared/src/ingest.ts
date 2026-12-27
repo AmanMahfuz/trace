@@ -233,6 +233,20 @@ export const MatchAnalysisSchema = z.object({
 
 export type MatchAnalysis = z.infer<typeof MatchAnalysisSchema>;
 
+export const ProbeVerdictSchema = z.object({
+  probe_id: z.string().min(1),
+  kind: z
+    .enum(['verified_gap', 'metric', 'listed_skill', 'true_gap', 'claim'])
+    .optional(),
+  target: z.string().optional(),
+  where: z.string().optional(),
+  verdict: z.enum(['defended', 'partial', 'failed', 'not_asked']),
+  candidate_quote: z.string().default(''),
+  reason: z.string().default(''),
+});
+
+export type ProbeVerdict = z.infer<typeof ProbeVerdictSchema>;
+
 export const InterviewEvaluationSchema = z.object({
   overall_score: z.number().min(0).max(100),
   claim_defense_score: z.number().min(0).max(100),
@@ -246,6 +260,12 @@ export const InterviewEvaluationSchema = z.object({
       stronger_framing: z.string(),
     })
   ),
+  probe_verdicts: z.array(ProbeVerdictSchema).optional(),
+  answered_turns: z.number().int().nonnegative().optional(),
+  is_early_read: z.boolean().optional(),
+  claims_defended_count: z.number().int().nonnegative().optional(),
+  claims_evaluated_count: z.number().int().nonnegative().optional(),
+  evaluated_resume_updated_at: z.string().optional(),
 });
 
 export type InterviewEvaluation = z.infer<typeof InterviewEvaluationSchema>;

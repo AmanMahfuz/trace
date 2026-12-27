@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { callAI } from '@/lib/ai/provider';
 import { toSafeAiErrorResponse } from '@/lib/ai/httpError';
 import { adaptPreparationPlan } from '@/lib/intelligence/preparation';
 import {
   buildInterviewTruthAgenda,
   fetchApplicationDiffsSafe,
+  verifyAndScoreProbeVerdicts,
 } from '@/lib/intelligence/interview-truth';
 import {
   TranscriptTurnSchema,
@@ -16,6 +18,7 @@ import {
 import {
   InterviewEvaluationSchema,
   PreparationPlanSchema,
+  ProbeVerdictSchema,
 } from '@/lib/schemas/ingest';
 
 const RequestSchema = z.object({
@@ -39,6 +42,7 @@ const EvaluationSchema = z.object({
       stronger_framing: z.string(),
     })
   ),
+  probe_verdicts: z.array(ProbeVerdictSchema).optional(),
 });
 
 export async function POST(req: Request) {
@@ -50,6 +54,14 @@ export async function POST(req: Request) {
 
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const allowed = await checkRateLimit(user.id, 'interview_evaluate', 10);
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Hourly evaluation limit reached (10/hour). Please try again shortly.' },
+        { status: 429 }
+      );
     }
 
     const rawBody = await req.json().catch(() => null);
@@ -82,7 +94,7 @@ export async function POST(req: Request) {
           .single(),
         supabase
           .from('applications')
-          .select('locked_resume_snapshot, parsed_jd_json, gap_analysis_json, prep_plan_json, canonical_profile_id')
+          .select('locked_resume_snapshot, parsed_jd_json, gap_analysis_json, prep_plan_json, canonical_profile_id, updated_at')
           .eq('id', body.applicationId)
           .eq('user_id', user.id)
           .single(),
@@ -172,18 +184,19 @@ export async function POST(req: Request) {
       transcriptForEval.pop();
     }
 
-    let evaluation: z.infer<typeof EvaluationSchema>;
+    let rawEvaluation: z.infer<typeof EvaluationSchema>;
     try {
-      evaluation = await callAI({
+      rawEvaluation = await callAI({
         tier: 'fast',
         task: 'interview_evaluate',
         schema: EvaluationSchema,
         system:
-          'Evaluate the candidate strictly against their tailored/locked resume claims, Truth claims to defend (metrics, newly verified gap bullets, listed-only skills), and unresolved true gaps. Flag any resume claim or verified gap bullet the candidate failed to defend convincingly. Only evaluate questions the candidate actually answered; do not penalize the candidate for an unanswered final interviewer prompt or topics cut off when the session ended. In actionable_drills.stronger_framing, never invent or extrapolate new numbers, user counts, or concurrency claims beyond what is explicitly stated in the candidate\'s resume or transcript.',
+          'Evaluate the candidate strictly against their tailored/locked resume claims, Truth claims to defend (metrics, newly verified gap bullets, listed-only skills), and unresolved true gaps. Return strictly valid JSON matching the schema, including one entry in probe_verdicts for every item in probes_to_grade. For each probe_verdict set verdict to "defended", "partial", "failed", or "not_asked"; whenever verdict is not "not_asked", candidate_quote MUST be an exact verbatim substring copied word-for-word from the candidate\'s role="user" messages in interview_transcript. Flag any resume claim or verified gap bullet the candidate failed to defend convincingly. Only evaluate questions the candidate actually answered; do not penalize the candidate for an unanswered final interviewer prompt or topics cut off when the session ended. In actionable_drills.stronger_framing, never invent or extrapolate new numbers, user counts, or concurrency claims beyond what is explicitly stated in the candidate\'s resume or transcript.',
         prompt: JSON.stringify({
           locked_resume: lockedResume,
           tailored_resume: truthAgenda.tailoredResume,
           truth_claims_to_defend: truthAgenda.truthContext,
+          probes_to_grade: truthAgenda.probes,
           job_spec: app.parsed_jd_json,
           true_gaps: truthAgenda.unresolvedGaps.length > 0 ? truthAgenda.unresolvedGaps : trueGaps,
           interview_transcript: transcriptForEval,
@@ -206,6 +219,38 @@ export async function POST(req: Request) {
       }
       throw aiErr;
     }
+
+    const candidateUserTurns = transcriptForEval
+      .filter((t) => t.role === 'user')
+      .map((t) => t.text);
+
+    // Compute deterministic scores & verified quotes whenever probe_verdicts are returned.
+    // Preserve raw shape if omitted so legacy callers/mocks stay backwards-compatible.
+    const evaluation =
+      Array.isArray(rawEvaluation.probe_verdicts) && rawEvaluation.probe_verdicts.length > 0
+        ? (() => {
+            const scored = verifyAndScoreProbeVerdicts(
+              truthAgenda.probes,
+              rawEvaluation.probe_verdicts,
+              candidateUserTurns
+            );
+            return {
+              ...rawEvaluation,
+              probe_verdicts: scored.probe_verdicts,
+              claim_defense_score:
+                scored.claim_defense_score ?? rawEvaluation.claim_defense_score,
+              gap_handling_score:
+                scored.gap_handling_score ?? rawEvaluation.gap_handling_score,
+              overall_score: scored.overall_score ?? rawEvaluation.overall_score,
+              claims_defended_count: scored.claims_defended_count,
+              claims_evaluated_count: scored.claims_evaluated_count,
+              answered_turns: scored.answered_turns,
+              is_early_read: scored.is_early_read,
+              evaluated_resume_updated_at:
+                (app as { updated_at?: string | null }).updated_at ?? new Date().toISOString(),
+            };
+          })()
+        : rawEvaluation;
 
     if (claimToken && typeof supabase.rpc === 'function') {
       const { data: completed, error: completeErr } = await supabase.rpc(

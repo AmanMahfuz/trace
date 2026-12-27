@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { AppShell } from '@/components/AppShell';
+import { PracticeFromResumeButton } from '@/components/PracticeFromResumeButton';
 import {
   computeApplicationCoverage,
   extractMatchCoreRequirements,
@@ -171,15 +172,26 @@ export default async function InterviewsPage() {
               Mock rounds grounded in your real projects and target job descriptions.
             </p>
           </div>
-          <Link
-            href={latestApp ? `/arena/${latestApp.id}/setup` : '/jobs/new'}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[14px] font-medium transition-colors"
-          >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              mic
-            </span>
-            <span>{latestApp ? 'Start practice' : 'Add a job first'}</span>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <PracticeFromResumeButton
+              resumes={savedResumes.map((r) => ({
+                id: r.id,
+                label: r.title || 'Saved Resume',
+              }))}
+              defaultResumeId={masterResume?.id}
+              label="Practice without JD"
+              variant="secondary"
+            />
+            <Link
+              href={latestApp ? `/arena/${latestApp.id}/setup` : '/jobs/new'}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[14px] font-medium transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                mic
+              </span>
+              <span>{latestApp ? 'Start practice' : 'Add a job first'}</span>
+            </Link>
+          </div>
         </header>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -193,12 +205,23 @@ export default async function InterviewsPage() {
                 <p className="text-[14px] text-[#3E4947] max-w-md">
                   Add a job description first so Trace can generate interview questions grounded in your projects and the role&apos;s requirements.
                 </p>
-                <Link
-                  href="/jobs/new"
-                  className="mt-1 px-4 py-2 rounded-lg bg-[#005C55] text-white text-[14px] font-medium hover:bg-[#0F766E]"
-                >
-                  Add a job
-                </Link>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
+                  <PracticeFromResumeButton
+                    resumes={savedResumes.map((r) => ({
+                      id: r.id,
+                      label: r.title || 'Saved Resume',
+                    }))}
+                    defaultResumeId={masterResume?.id}
+                    label="Practice from my resume"
+                    variant="primary"
+                  />
+                  <Link
+                    href="/jobs/new"
+                    className="px-4 py-2.5 rounded-lg border border-[#BDC9C6] bg-white text-[#181C1C] text-[14px] font-medium hover:bg-[#F1F4F3]"
+                  >
+                    Add a job
+                  </Link>
+                </div>
               </div>
             ) : (
               apps.map((app) => {

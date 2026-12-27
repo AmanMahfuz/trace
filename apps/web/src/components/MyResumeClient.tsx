@@ -29,6 +29,7 @@ import {
   CertificationsEditor,
 } from './resume-builder/CertificationsExtraEditors';
 import { ResumeCopilotDrawer } from './resume-builder/ResumeCopilotDrawer';
+import { PracticeFromResumeButton } from './PracticeFromResumeButton';
 
 interface ResumeRecord {
   id: string;
@@ -424,6 +425,19 @@ export function MyResumeClient({
                 <span>Ask AI</span>
               </button>
             )}
+            <PracticeFromResumeButton
+              resumes={[
+                {
+                  id: resume.id,
+                  label: title || 'Base Resume',
+                  defaultRole: doc.basics.title || 'Software Developer',
+                },
+              ]}
+              defaultResumeId={resume.id}
+              defaultRole={doc.basics.title || 'Software Developer'}
+              label="Practice"
+              variant="compact"
+            />
             <button
               ref={jdButtonRef}
               type="button"
