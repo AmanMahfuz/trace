@@ -327,7 +327,7 @@ export default async function DashboardPage() {
                 {apps.length}
               </p>
               <p className="text-[12px] text-[#6E7977] mt-1">
-                {interviewingApps.length} {interviewingApps.length === 1 ? 'interview' : 'interviews'} scheduled
+                {`${interviewingApps.length} ${interviewingApps.length === 1 ? 'interview' : 'interviews'} scheduled`}
               </p>
             </div>
             <span className="w-9 h-9 rounded-lg bg-[#E8F3F0] text-[#005C55] inline-flex items-center justify-center shrink-0">

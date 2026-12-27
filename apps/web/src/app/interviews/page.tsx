@@ -101,20 +101,19 @@ export default async function InterviewsPage() {
       app.locked_resume_snapshot ??
       (app.canonical_profile_id ? canonicalById.get(app.canonical_profile_id) : null) ??
       {};
+    const coreReqs = extractMatchCoreRequirements(
+      app.parsed_jd_json as Record<string, unknown> | null,
+      app.gap_analysis_json as Record<string, unknown> | null
+    );
     const items =
-      itemsFromGap.length > 0
-        ? itemsFromGap
-        : (() => {
+      coreReqs.length > 0
+        ? (() => {
             const cov = computeApplicationCoverage({
               snapshot,
               gapAnalysis: app.gap_analysis_json as Record<string, unknown> | null,
               parsedJd: app.parsed_jd_json as Record<string, unknown> | null,
               suggestions: diffsByApp.get(app.id) ?? [],
             });
-            const coreReqs = extractMatchCoreRequirements(
-              app.parsed_jd_json as Record<string, unknown> | null,
-              app.gap_analysis_json as Record<string, unknown> | null
-            );
             const resumeLike = {
               summary: cov.tailoredResume.summary || '',
               skills: cov.tailoredResume.skills,
@@ -133,14 +132,14 @@ export default async function InterviewsPage() {
                 bullets: p.bullets,
               })),
             };
-            if (coreReqs.length === 0) return [];
             const missingIds = new Set(
               coreMatchAll(resumeLike, coreReqs)
                 .filter((e) => e.grade === 'missing')
                 .map((e) => e.requirementId)
             );
             return coreReqs.filter((r) => missingIds.has(r.id)).map((r) => r.name);
-          })();
+          })()
+        : itemsFromGap;
     for (const item of items) {
       const clean = String(item).trim();
       if (!clean || isSoftSkillRequirement(clean)) continue;

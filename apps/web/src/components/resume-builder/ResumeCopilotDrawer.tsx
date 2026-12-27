@@ -439,7 +439,12 @@ export function ResumeCopilotDrawer({
         signal: controller.signal,
         body: JSON.stringify({
           message: trimmed,
-          history: nextHistory.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+          history: nextHistory
+            .slice(-8)
+            .map((m) => ({
+              role: m.role,
+              content: m.content || (m.followUpQuestions ?? []).join(' '),
+            })),
           resumeContext: buildSanitizedContext(doc),
         }),
       });

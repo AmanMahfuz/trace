@@ -350,8 +350,14 @@ export function SummaryEditor({
     const topSkills = doc.skills.slice(0, 5);
     const topProj = doc.projects[0];
     if (topEdu?.degree) {
+      const isPursuing =
+        Boolean(topEdu.pursuing) || /\b(present|expected|ongoing|current)\b/i.test(topEdu.dates || '');
+      const degreeText = [topEdu.degree, topEdu.branch].filter(Boolean).join(' in ');
+      const instText = topEdu.institution ? ` at ${topEdu.institution}` : '';
       facts.push(
-        `${role} pursuing ${[topEdu.degree, topEdu.branch].filter(Boolean).join(' in ')}${topEdu.institution ? ` at ${topEdu.institution}` : ''}.`
+        isPursuing
+          ? `${role} pursuing ${degreeText}${instText}.`
+          : `${role} with a ${degreeText}${instText}.`
       );
     } else {
       facts.push(`${role} focused on building reliable, measurable software.`);

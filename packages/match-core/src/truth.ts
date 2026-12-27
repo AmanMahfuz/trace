@@ -271,7 +271,7 @@ export function checkResumeTruth(resume: ResumeLike, options: TruthOptions = {})
   if (listedOnly.length > 0) {
     flags.push({
       code: 'listed_only_skills', severity: 'info', where: 'Skills',
-      message: `${listedOnly.length} skills appear only in the skills list, with no project or job showing them: ${listedOnly.join(', ')}.`,
+      message: `${listedOnly.length} ${listedOnly.length === 1 ? 'skill appears' : 'skills appear'} only in the skills list, with no project or job showing ${listedOnly.length === 1 ? 'it' : 'them'}: ${listedOnly.join(', ')}.`,
       question: 'For each one, where have you used it? Add it to a project, or remove it if you could not discuss it.',
     });
   }

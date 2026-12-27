@@ -58,9 +58,7 @@ export function MyResumeClient({
   }>(() => ({ doc: initialDoc, past: [], future: [] }));
   const { doc, past, future } = history;
 
-  const [activeSection, setActiveSection] = useState<BuilderSectionKey>(
-    isScratchStart ? 'projects' : 'basics'
-  );
+  const [activeSection, setActiveSection] = useState<BuilderSectionKey>('basics');
   const [renamingSection, setRenamingSection] = useState(false);
   const [dragSection, setDragSection] = useState<string | null>(null);
 
@@ -311,20 +309,29 @@ export function MyResumeClient({
       } else if (key === 'projects' && doc.projects.length) {
         sectionBlocks.push(
           `\n${heading}\n${doc.projects
-            .map(
-              (p) =>
-                `${p.name}${p.dates ? ` (${p.dates})` : ''}\n${p.bullets.map((b) => `• ${b}`).join('\n')}`
-            )
+            .map((p) => {
+              const header = `${p.name}${p.dates ? ` (${p.dates})` : ''}${p.tech.length ? ` | ${p.tech.join(', ')}` : ''}`;
+              const lines = [header];
+              if (p.description?.trim()) lines.push(p.description.trim());
+              for (const b of p.bullets) lines.push(`• ${b}`);
+              return lines.join('\n');
+            })
             .join('\n\n')}`
         );
       } else if (key === 'education' && doc.education.length) {
         sectionBlocks.push(
           `\n${heading}\n${doc.education
-            .map((ed) =>
-              [ed.degree, ed.branch, ed.institution, ed.dates, ed.hideScore ? '' : ed.score]
+            .map((ed) => {
+              const scoreText =
+                ed.hideScore || !ed.score
+                  ? ''
+                  : ed.scoreType
+                    ? `${ed.scoreType}: ${ed.score}`
+                    : ed.score;
+              return [ed.degree, ed.branch, ed.institution, ed.dates, scoreText]
                 .filter(Boolean)
-                .join(' — ')
-            )
+                .join(' — ');
+            })
             .join('\n')}`
         );
       } else if (key === 'certifications' && doc.certifications.length) {

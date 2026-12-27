@@ -133,12 +133,18 @@ function resolveDiffTargetId(sectionPath: string): string {
   return clean;
 }
 
-const WEAK_VERB_RE = /\b(Built|Worked on|Helped|Assisted|Made|Used|Responsible for)\b/gi;
+const WEAK_VERB_RE = /\b(Worked on|Helped|Assisted|Made|Used|Responsible for)\b/gi;
 
-function renderWeakVerbs(text: string) {
+function renderWeakVerbs(text: string, proposedText?: string) {
+  const proposedLower = (proposedText ?? '').toLowerCase();
   const parts = text.split(WEAK_VERB_RE);
-  return parts.map((part, idx) =>
-    idx % 2 === 1 ? (
+  return parts.map((part, idx) => {
+    if (idx % 2 !== 1) return part;
+    const escaped = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stillPresent =
+      proposedLower.length > 0 && new RegExp(`\\b${escaped}\\b`, 'i').test(proposedLower);
+    if (stillPresent) return part;
+    return (
       <span key={idx} className="relative inline-block group/verb">
         <mark className="bg-[#FFDADA] text-[#68001A] rounded-sm px-1 line-through cursor-help">
           {part}
@@ -147,10 +153,8 @@ function renderWeakVerbs(text: string) {
           Weak passive verb — replaced with specific ownership
         </span>
       </span>
-    ) : (
-      part
-    )
-  );
+    );
+  });
 }
 
 type DiffsAction =
@@ -622,7 +626,7 @@ export function PrepReviewClient({
       }
       setSaveState('saved');
       if (status === 'accepted') {
-        showToast('Accepted change · Live preview updated', '+1');
+        showToast('Accepted change · Live preview updated');
       } else if (status === 'rejected') {
         showToast('Rejected suggestion');
       } else {
@@ -668,8 +672,7 @@ export function PrepReviewClient({
       }
       setSaveState('saved');
       showToast(
-        `Applied ${safeApplyIds.length} safe change${safeApplyIds.length === 1 ? '' : 's'}`,
-        `+${safeApplyIds.length}`
+        `Applied ${safeApplyIds.length} safe change${safeApplyIds.length === 1 ? '' : 's'}`
       );
     } catch {
       dispatch({ type: 'RESTORE', diffs: prevSnapshot });
@@ -2562,7 +2565,7 @@ export function PrepReviewClient({
                       <div className="flex flex-col gap-1.5 text-[12px] leading-relaxed">
                         {d.original_text && (
                           <p className="text-[#3E4947] line-through bg-[#FFDADA]/45 rounded-sm px-2 py-1">
-                            {renderWeakVerbs(d.original_text)}
+                            {renderWeakVerbs(d.original_text, displayAfter)}
                           </p>
                         )}
                         <p className="text-[#181C1C] bg-[#E8F3F0] rounded-sm px-2 py-1">
