@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 export const maxDuration = 60;
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { callAI } from '@/lib/ai/provider';
 import { toSafeAiErrorResponse } from '@/lib/ai/httpError';
 import {
@@ -99,6 +100,14 @@ export async function POST(
 
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const allowed = await checkRateLimit(user.id, 'autopsy', 10);
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Hourly rate limit exceeded (10/hour). Please try again later.' },
+        { status: 429 }
+      );
     }
 
     const rawBody = await req.json().catch(() => ({}));

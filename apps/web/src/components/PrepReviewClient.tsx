@@ -2296,9 +2296,9 @@ export function PrepReviewClient({
 
           <section
             aria-label="Editable tailored resume canvas"
-            className={`${mobilePane === 'edit' ? 'flex' : 'hidden'} lg:flex w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-2 pb-6 flex-col gap-3`}
+            className={`${mobilePane === 'edit' ? 'flex' : 'hidden'} lg:flex w-full min-w-0 lg:min-h-0 lg:h-full lg:overflow-y-auto lg:pr-2 pb-6 flex-col gap-3`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-1">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#003733]">
                   Tailored (Editable)
@@ -2353,9 +2353,9 @@ export function PrepReviewClient({
           <aside
             ref={originalPaneRef}
             aria-label="Original master resume reference"
-            className={`${mobilePane === 'original' ? 'flex' : 'hidden'} lg:flex w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-6 flex-col gap-3`}
+            className={`${mobilePane === 'original' ? 'flex' : 'hidden'} lg:flex w-full min-w-0 lg:min-h-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-6 flex-col gap-3`}
           >
-            <div className="flex items-center justify-between gap-2 px-1">
+            <div className="shrink-0 flex items-center justify-between gap-2 px-1">
               <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[#3E4947]">
                 Original Master (Locked)
               </span>
@@ -2381,7 +2381,7 @@ export function PrepReviewClient({
         {/* LEFT COLUMN */}
         <section
           aria-label="Match review controls"
-          className="w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-2 pb-6 flex flex-col gap-4"
+          className="w-full min-w-0 lg:min-h-0 lg:h-full lg:overflow-y-auto lg:pr-2 pb-6 flex flex-col gap-4"
         >
           {/* Fit Banner */}
           {coreRequirements.length > 0 && (
@@ -3633,7 +3633,7 @@ export function PrepReviewClient({
         <aside
           ref={previewContainerRef}
           aria-label="Tailored A4 resume preview"
-          className="w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-6 flex flex-col gap-3"
+          className="w-full min-w-0 lg:min-h-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-6 flex flex-col gap-3"
         >
           <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">

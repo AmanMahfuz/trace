@@ -1,10 +1,27 @@
 import type { Metadata } from 'next';
 import './globals.css';
 
+const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://trace-resume.vercel.app';
+
 export const metadata: Metadata = {
+  metadataBase: new URL(appUrl),
   title: 'trace — Fact-Locked Resume & Interview Arena',
   description:
     'Tailor your resume to any job description without fabricating a single claim, then drill in an adaptive mock interview.',
+  openGraph: {
+    title: 'trace — Fact-Locked Resume & Interview Arena',
+    description:
+      'Build or tailor your resume without fabricating a single claim, check truth flags, track jobs, and drill in an adaptive mock interview.',
+    url: '/',
+    siteName: 'trace',
+    type: 'website',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'trace — Fact-Locked Resume & Interview Arena',
+    description:
+      'Tailor your resume without fabricating a single claim, then defend every line in an adaptive mock interview.',
+  },
 };
 
 export default function RootLayout({

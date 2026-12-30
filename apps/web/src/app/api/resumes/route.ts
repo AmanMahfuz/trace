@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { checkRateLimit } from '@/lib/rate-limit';
 import crypto from 'crypto';
 import { extractText } from 'unpdf';
 import { runIngestAgent } from '@trace/engine';
@@ -109,6 +110,14 @@ export async function POST(req: NextRequest) {
 
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const allowed = await checkRateLimit(user.id, 'resume_upload', 10);
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Hourly upload limit exceeded (10/hour). Please try again later.' },
+        { status: 429 }
+      );
     }
 
     // 1. Enforce 5-resume cap on the free plan

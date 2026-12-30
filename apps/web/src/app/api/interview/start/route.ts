@@ -4,6 +4,7 @@ export const maxDuration = 60;
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { checkRateLimit } from '@/lib/rate-limit';
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? '' });
 
@@ -26,6 +27,14 @@ export async function POST(req: Request) {
 
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const allowed = await checkRateLimit(user.id, 'interview_start', 20);
+  if (!allowed) {
+    return NextResponse.json(
+      { error: 'Hourly session limit exceeded (20/hour). Please try again later.' },
+      { status: 429 }
+    );
   }
 
   const rawBody = await req.json().catch(() => null);

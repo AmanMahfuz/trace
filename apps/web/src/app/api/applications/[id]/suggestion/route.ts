@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { callAI } from '@/lib/ai/provider';
 import { z } from 'zod';
 import { Resume, TailorSuggestion } from '@/lib/schemas';
@@ -62,6 +63,13 @@ export async function POST(
     let finalBulletText = targetSuggestion.suggested;
 
     if (detail && typeof detail === 'string') {
+      const allowed = await checkRateLimit(user.id, 'suggestion_rewrite', 25);
+      if (!allowed) {
+        return NextResponse.json(
+          { error: 'Hourly rate limit exceeded (25/hour). Please try again later.' },
+          { status: 429 }
+        );
+      }
       const generated = await callAI({
         tier: 'mid',
         userId: user.id,

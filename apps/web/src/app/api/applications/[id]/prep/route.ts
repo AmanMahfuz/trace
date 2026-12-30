@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 export const maxDuration = 60;
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { AIUnavailableError } from '@/lib/ai/provider';
 import { normalizeAndValidateCandidateProfile } from '@/lib/intelligence/candidate';
 import { evaluateCandidateJobMatch } from '@/lib/intelligence/matching';
@@ -148,6 +149,14 @@ export async function POST(
 
     const evalResult = InterviewEvaluationSchema.safeParse(latestSession?.evaluation_json);
     const latestEvaluation = evalResult.success ? evalResult.data : null;
+
+    const allowed = await checkRateLimit(user.id, 'prep_plan', 15);
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Hourly prep-plan limit exceeded (15/hour). Please try again later.' },
+        { status: 429 }
+      );
+    }
 
     const prepPlan = await generatePreparationPlan({
       applicationId,

@@ -309,7 +309,7 @@ export function TailoredCanvas({
   };
 
   return (
-    <div className="w-full overflow-x-hidden bg-white border border-[#BDC9C6] shadow-paper rounded-md px-6 py-7 sm:px-9 sm:py-9 text-[#181C1C] text-[12px] leading-[1.45] flex flex-col gap-4 transition-all">
+    <div className="w-full shrink-0 overflow-x-hidden bg-white border border-[#BDC9C6] shadow-paper rounded-md px-6 py-7 sm:px-9 sm:py-9 text-[#181C1C] text-[12px] leading-[1.45] flex flex-col gap-4 transition-all">
       {/* Header */}
       <div className="text-center flex flex-col items-center gap-1 border-b border-[#EBEFED] pb-3.5">
         <h2
