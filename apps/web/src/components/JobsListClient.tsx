@@ -1,9 +1,11 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { NewJobForm, type SavedResumeOption } from '@/components/NewJobForm';
 import { DeleteEntityButton } from '@/components/DeleteEntityButton';
+import { RejectionAutopsyModal } from '@/components/RejectionAutopsyModal';
 import { Select, TextInput } from '@/components/ui/FormControls';
 
 export interface JobRowItem {
@@ -13,10 +15,20 @@ export interface JobRowItem {
   status: string;
   baseScore: number;
   tailoredScore: number;
+  hasAutopsy?: boolean;
   createdAt: string;
 }
 
 const STATUS_TABS = ['All', 'Saved', 'Applied', 'Interview', 'Offer', 'Rejected'] as const;
+
+const STATUS_PILL_CLASS: Record<(typeof STATUS_TABS)[number], string> = {
+  All: 'bg-[#EBEFED] text-[#3E4947]',
+  Saved: 'bg-[#EBEFED] text-[#3E4947]',
+  Applied: 'bg-[#E8F3F0] text-[#003733]',
+  Interview: 'bg-[#CCFBF1] text-[#115E59]',
+  Offer: 'bg-[#D1FAE5] text-[#065F46]',
+  Rejected: 'bg-[#FFE4E6] text-[#9F1239]',
+};
 
 function normalizeStatus(raw: string): (typeof STATUS_TABS)[number] {
   const s = raw.toLowerCase();
@@ -45,12 +57,16 @@ export function JobsListClient({
   jobs: JobRowItem[];
   savedResumes?: SavedResumeOption[];
 }) {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<(typeof STATUS_TABS)[number]>('All');
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<'recent' | 'coverage'>('recent');
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({});
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [autopsyJob, setAutopsyJob] = useState<JobRowItem | null>(null);
+  const [savedAutopsyIds, setSavedAutopsyIds] = useState<Record<string, boolean>>({});
 
   const effectiveJobs = useMemo(
     () => jobs.map((j) => (statusOverrides[j.id] ? { ...j, status: statusOverrides[j.id]! } : j)),
@@ -59,6 +75,7 @@ export function JobsListClient({
 
   const handleStatusChange = async (jobId: string, nextStatus: string) => {
     const prev = statusOverrides[jobId];
+    setStatusError(null);
     setStatusOverrides((curr) => ({ ...curr, [jobId]: nextStatus }));
     setUpdatingId(jobId);
     try {
@@ -74,7 +91,10 @@ export function JobsListClient({
           else delete copy[jobId];
           return copy;
         });
+        setStatusError('Could not update job status. Please try again.');
+        return;
       }
+      router.refresh();
     } catch {
       setStatusOverrides((curr) => {
         const copy = { ...curr };
@@ -82,6 +102,7 @@ export function JobsListClient({
         else delete copy[jobId];
         return copy;
       });
+      setStatusError('Network error while updating job status.');
     } finally {
       setUpdatingId(null);
     }
@@ -122,7 +143,7 @@ export function JobsListClient({
       return [...list].sort((a, b) => b.tailoredScore - a.tailoredScore);
     }
     return list;
-  }, [jobs, activeTab, search, sortBy]);
+  }, [effectiveJobs, activeTab, search, sortBy]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -179,6 +200,15 @@ export function JobsListClient({
         </div>
       </div>
 
+      {statusError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-[#FECDD3] bg-[#FFE4E6] px-3.5 py-2 text-[13px] text-[#9F1239]"
+        >
+          {statusError}
+        </div>
+      )}
+
       {/* Jobs Table */}
       <section className="rounded-xl bg-white border border-[#BDC9C6] overflow-hidden">
         {filtered.length === 0 ? (
@@ -210,8 +240,8 @@ export function JobsListClient({
               <tbody className="divide-y divide-[#EBEFED] text-[13px]">
                 {filtered.map((job) => {
                   const statusLabel = normalizeStatus(job.status);
-                  const isInterview = statusLabel === 'Interview';
                   const isStrong = job.tailoredScore >= 70;
+                  const jobHasAutopsy = Boolean(job.hasAutopsy || savedAutopsyIds[job.id]);
                   return (
                     <tr key={job.id} className="hover:bg-[#F7FAF8] transition-colors">
                       <td className="py-3.5 px-4">
@@ -235,13 +265,7 @@ export function JobsListClient({
                           value={statusLabel}
                           disabled={updatingId === job.id}
                           onChange={(e) => void handleStatusChange(job.id, e.target.value)}
-                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border border-transparent focus:outline-none focus:ring-2 focus:ring-[#005C55]/25 cursor-pointer ${
-                            isInterview
-                              ? 'bg-[#CCFBF1] text-[#115E59]'
-                              : statusLabel === 'Applied'
-                                ? 'bg-[#E8F3F0] text-[#003733]'
-                                : 'bg-[#EBEFED] text-[#3E4947]'
-                          }`}
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border border-transparent focus:outline-none focus:ring-2 focus:ring-[#005C55]/25 cursor-pointer ${STATUS_PILL_CLASS[statusLabel]}`}
                         >
                           <option value="Saved">Saved</option>
                           <option value="Applied">Applied</option>
@@ -267,6 +291,15 @@ export function JobsListClient({
                           >
                             Practise
                           </Link>
+                          {statusLabel === 'Rejected' && (
+                            <button
+                              type="button"
+                              onClick={() => setAutopsyJob(job)}
+                              className="inline-flex items-center px-3 py-1 rounded-lg border border-[#FECDD3] bg-[#FFE4E6] text-[#9F1239] hover:bg-[#FECDD3] text-[12px] font-medium whitespace-nowrap transition-colors"
+                            >
+                              {jobHasAutopsy ? 'View autopsy' : 'Autopsy'}
+                            </button>
+                          )}
                           <DeleteEntityButton
                             endpoint={`/api/applications/${job.id}`}
                             ariaLabel={`Delete ${job.roleTitle} at ${job.companyName}`}
@@ -286,6 +319,20 @@ export function JobsListClient({
         <NewJobForm
           savedResumes={savedResumes}
           onClose={() => setAddModalOpen(false)}
+        />
+      )}
+
+      {autopsyJob && (
+        <RejectionAutopsyModal
+          open={Boolean(autopsyJob)}
+          applicationId={autopsyJob.id}
+          roleTitle={autopsyJob.roleTitle}
+          companyName={autopsyJob.companyName}
+          onClose={() => setAutopsyJob(null)}
+          onAutopsySaved={() => {
+            setSavedAutopsyIds((curr) => ({ ...curr, [autopsyJob.id]: true }));
+            router.refresh();
+          }}
         />
       )}
     </div>

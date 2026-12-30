@@ -139,6 +139,8 @@ export default async function PrepReviewPage({
       parsedJd={app.parsed_jd_json as Record<string, unknown> | undefined}
       initialHiddenSkills={initialHiddenSkills}
       initialSeekingLine={initialSeekingLine}
+      initialStatus={app.status || 'saved'}
+      initialHasAutopsy={Boolean(app.rejection_autopsy_json)}
     />
   );
 }

@@ -30,6 +30,7 @@ import {
 } from '@/components/InteractiveA4Preview';
 import { TailoredCanvas, type InlinePendingSuggestion } from '@/components/TailoredCanvas';
 import { GapDrawer } from '@/components/GapDrawer';
+import { RejectionAutopsyModal } from '@/components/RejectionAutopsyModal';
 import {
   checkResumeTruth,
   checkSuggestionFacts,
@@ -118,7 +119,29 @@ export interface PrepReviewProps {
   parsedJd?: Record<string, unknown>;
   initialHiddenSkills?: string[];
   initialSeekingLine?: string;
+  initialStatus?: string;
+  initialHasAutopsy?: boolean;
 }
+
+const PREP_STATUS_OPTIONS = ['Saved', 'Applied', 'Interview', 'Offer', 'Rejected'] as const;
+type PrepStatusLabel = (typeof PREP_STATUS_OPTIONS)[number];
+
+function normalizePrepStatus(raw?: string): PrepStatusLabel {
+  const s = (raw || '').toLowerCase();
+  if (s.includes('interview')) return 'Interview';
+  if (s.includes('applied')) return 'Applied';
+  if (s.includes('offer')) return 'Offer';
+  if (s.includes('reject')) return 'Rejected';
+  return 'Saved';
+}
+
+const PREP_STATUS_CLASS: Record<PrepStatusLabel, string> = {
+  Saved: 'bg-[#EBEFED] text-[#3E4947] border-[#BDC9C6]',
+  Applied: 'bg-[#E8F3F0] text-[#003733] border-[#005C55]/30',
+  Interview: 'bg-[#CCFBF1] text-[#115E59] border-[#0F766E]/30',
+  Offer: 'bg-[#D1FAE5] text-[#065F46] border-[#059669]/30',
+  Rejected: 'bg-[#FFE4E6] text-[#9F1239] border-[#FECDD3]',
+};
 
 type HoverKeyword = { term: string; kind: 'matched' | 'weak' | 'missing' } | null;
 
@@ -369,7 +392,13 @@ export function PrepReviewClient({
   parsedJd,
   initialHiddenSkills = [],
   initialSeekingLine = '',
+  initialStatus = 'saved',
+  initialHasAutopsy = false,
 }: PrepReviewProps) {
+  const [appStatus, setAppStatus] = useState<PrepStatusLabel>(() => normalizePrepStatus(initialStatus));
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [autopsyOpen, setAutopsyOpen] = useState(false);
+  const [hasAutopsy, setHasAutopsy] = useState(initialHasAutopsy);
   const [{ diffs, past }, dispatch] = useReducer(diffsReducer, {
     diffs: initialDiffs,
     past: [],
@@ -2053,6 +2082,55 @@ export function PrepReviewClient({
                   bookmark_add
                 </span>
                 <span className="hidden sm:inline">{savingCopy ? 'Saving…' : 'Save copy'}</span>
+              </button>
+            )}
+
+            <select
+              id="prep-app-status"
+              name="prepAppStatus"
+              aria-label="Application status"
+              value={appStatus}
+              disabled={updatingStatus}
+              onChange={async (e) => {
+                const next = e.target.value as PrepStatusLabel;
+                const prev = appStatus;
+                setAppStatus(next);
+                setUpdatingStatus(true);
+                try {
+                  const res = await fetch(`/api/applications/${applicationId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ status: next.toLowerCase() }),
+                  });
+                  if (!res.ok) {
+                    setAppStatus(prev);
+                    showToast('Could not update application status', undefined, false);
+                    return;
+                  }
+                  showToast(`Status updated to ${next}`, undefined, false);
+                } catch {
+                  setAppStatus(prev);
+                  showToast('Network error updating status', undefined, false);
+                } finally {
+                  setUpdatingStatus(false);
+                }
+              }}
+              className={`h-[30px] px-2.5 rounded-lg border text-[12px] font-medium focus:outline-none focus:ring-2 focus:ring-[#005C55]/25 cursor-pointer disabled:opacity-50 ${PREP_STATUS_CLASS[appStatus]}`}
+            >
+              {PREP_STATUS_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+
+            {appStatus === 'Rejected' && (
+              <button
+                type="button"
+                onClick={() => setAutopsyOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FFE4E6] text-[#9F1239] border border-[#FECDD3] hover:bg-[#FECDD3] text-[12px] font-medium transition-colors"
+              >
+                <span>{hasAutopsy ? 'View autopsy' : 'Autopsy'}</span>
               </button>
             )}
 
@@ -4296,6 +4374,15 @@ export function PrepReviewClient({
           </div>
         </div>
       )}
+
+      <RejectionAutopsyModal
+        open={autopsyOpen}
+        applicationId={applicationId}
+        roleTitle={roleTitle}
+        companyName={companyName}
+        onClose={() => setAutopsyOpen(false)}
+        onAutopsySaved={() => setHasAutopsy(true)}
+      />
 
       {/* 5-Second Undo Toast */}
       {toastMsg && (

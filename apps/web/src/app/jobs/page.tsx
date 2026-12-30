@@ -21,7 +21,7 @@ export default async function JobsPage() {
       supabase
         .from('applications')
         .select(
-          'id, company_name, role_title, status, baseline_ats_score, tailored_ats_score, gap_analysis_json, parsed_jd_json, locked_resume_snapshot, canonical_profile_id, created_at'
+          'id, company_name, role_title, status, baseline_ats_score, tailored_ats_score, gap_analysis_json, parsed_jd_json, locked_resume_snapshot, canonical_profile_id, rejection_autopsy_json, created_at'
         )
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
@@ -98,6 +98,7 @@ export default async function JobsPage() {
       status: app.status || 'saved',
       baseScore,
       tailoredScore,
+      hasAutopsy: Boolean(app.rejection_autopsy_json),
       createdAt: app.created_at,
     };
   });
