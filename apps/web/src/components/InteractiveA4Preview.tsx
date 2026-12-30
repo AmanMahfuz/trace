@@ -156,7 +156,7 @@ export function InteractiveA4Preview({
   const changedSet = changedTargetIds ?? new Set<string>();
 
   return (
-    <div className="w-full min-w-0 overflow-hidden bg-white border border-[#BDC9C6] shadow-paper rounded-md px-7 py-8 sm:px-9 sm:py-10 text-[#181C1C] text-[12px] leading-[1.45] flex flex-col gap-4">
+    <div className="w-full min-w-0 shrink-0 overflow-x-hidden bg-white border border-[#BDC9C6] shadow-paper rounded-md px-7 py-8 sm:px-9 sm:py-10 text-[#181C1C] text-[12px] leading-[1.45] flex flex-col gap-4">
       {/* Header */}
       <div className="border-b border-[#BDC9C6] pb-3 text-center">
         <h2

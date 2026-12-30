@@ -19,7 +19,7 @@ export async function POST(
 
   const { data: app, error: appError } = await supabase
     .from('applications')
-    .select('id, user_id, company_name, role_title, locked_resume_snapshot, canonical_profile_id')
+    .select('id, user_id, company_name, role_title, locked_resume_snapshot, canonical_profile_id, gap_analysis_json')
     .eq('id', id)
     .eq('user_id', user.id)
     .single();
@@ -50,9 +50,15 @@ export async function POST(
   const baseProfile = normalizeResume(
     (app.locked_resume_snapshot ?? canonical?.parsed_json ?? {}) as Record<string, unknown>
   );
+  const gap = (app.gap_analysis_json ?? {}) as { hidden_skills?: unknown };
+  const hiddenSkills = Array.isArray(gap.hidden_skills)
+    ? gap.hidden_skills.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : [];
   const { tailored: tailoredDoc } = applyAcceptedTailoring(
     baseProfile,
-    (approvedDiffs ?? []).map((d) => ({ ...d, approval_status: 'accepted' }))
+    (approvedDiffs ?? []).map((d) => ({ ...d, approval_status: 'accepted' })),
+    null,
+    hiddenSkills
   );
 
   const label = [app.role_title, app.company_name].filter(Boolean).join(' — ') || 'Tailored';

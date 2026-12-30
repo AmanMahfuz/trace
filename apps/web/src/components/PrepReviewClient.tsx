@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 
 const emptySubscribe = () => () => {};
@@ -395,6 +396,7 @@ export function PrepReviewClient({
   initialStatus = 'saved',
   initialHasAutopsy = false,
 }: PrepReviewProps) {
+  const router = useRouter();
   const [appStatus, setAppStatus] = useState<PrepStatusLabel>(() => normalizePrepStatus(initialStatus));
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [autopsyOpen, setAutopsyOpen] = useState(false);
@@ -555,7 +557,6 @@ export function PrepReviewClient({
   const [hoveredDiffId, setHoveredDiffId] = useState<string | null>(null);
   const [flashingTargetIds, setFlashingTargetIds] = useState<Record<string, boolean>>({});
   const [savingCopy, setSavingCopy] = useState(false);
-  const [savedCopy, setSavedCopy] = useState<{ id: string; title: string } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastAllowUndo, setToastAllowUndo] = useState(true);
   const [deltaFlash, setDeltaFlash] = useState<string | null>(null);
@@ -604,7 +605,7 @@ export function PrepReviewClient({
     window.setTimeout(() => setFlashingTargetIds({}), 800);
   };
 
-  const handleSaveToMyResumes = async () => {
+  const handleOpenInBuilder = async () => {
     setError(null);
     setSavingCopy(true);
     try {
@@ -620,10 +621,9 @@ export function PrepReviewClient({
         setError(data.error || 'Could not save tailored resume copy.');
         return;
       }
-      setSavedCopy({ id: data.resumeId, title: data.title || 'Tailored Resume' });
-      showToast('Saved tailored copy to My Resumes');
+      router.push(`/resumes/${encodeURIComponent(data.resumeId)}`);
     } catch {
-      setError('Network error while saving tailored resume copy.');
+      setError('Network error while opening resume in builder.');
     } finally {
       setSavingCopy(false);
     }
@@ -2064,26 +2064,18 @@ export function PrepReviewClient({
               </button>
             )}
 
-            {savedCopy ? (
-              <Link
-                href={`/resumes/${savedCopy.id}`}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#CCFBF1] border border-[#0F766E]/30 text-[#115E59] text-[12px] font-semibold"
-              >
-                Saved in My Resumes →
-              </Link>
-            ) : (
-              <button
-                type="button"
-                disabled={savingCopy}
-                onClick={handleSaveToMyResumes}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#181C1C] border border-[#BDC9C6] hover:bg-[#F1F4F3] text-[12px] font-medium disabled:opacity-50 transition-colors"
-              >
-                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-                  bookmark_add
-                </span>
-                <span className="hidden sm:inline">{savingCopy ? 'Saving…' : 'Save copy'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={savingCopy}
+              onClick={() => void handleOpenInBuilder()}
+              title="Save this tailored version and open it in Resume Builder to add skills, certificates, or sections"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#181C1C] border border-[#BDC9C6] hover:bg-[#F1F4F3] text-[12px] font-medium disabled:opacity-50 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                edit_document
+              </span>
+              <span>{savingCopy ? 'Opening…' : 'Open in Builder'}</span>
+            </button>
 
             <select
               id="prep-app-status"
@@ -2948,7 +2940,7 @@ export function PrepReviewClient({
 
                   {/* Multi-select quick add to Skills (listed only in Truth) */}
                   <div className="rounded-xl bg-white border border-[#BDC9C6] p-3.5 flex flex-col gap-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-[10.5px] uppercase tracking-wider text-[#3E4947] font-semibold">
                         Quick add to Skills (listed only)
                       </span>
@@ -3121,12 +3113,12 @@ export function PrepReviewClient({
                         <button
                           type="button"
                           onClick={() => {
-                            void handleSaveToMyResumes();
+                            void handleOpenInBuilder();
                             setBaseResumePromptDismissed(true);
                           }}
                           className="px-2.5 py-1 rounded bg-[#005C55] text-white text-[11px] font-medium hover:bg-[#0F766E]"
                         >
-                          Save copy
+                          Open in Builder
                         </button>
                         <button
                           type="button"
@@ -3142,7 +3134,7 @@ export function PrepReviewClient({
                   {/* Active Gap Mode Switcher: 1-Tap Builder | One Paragraph | Write My Own */}
                   {gapMode === 'easy' ? (
                     <div className="rounded-xl bg-white border border-[#B45309] p-4 flex flex-col gap-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[13px] font-semibold text-[#78350F]">
                           Have you used {activeGapSkill}?
                         </span>
@@ -3643,7 +3635,7 @@ export function PrepReviewClient({
           aria-label="Tailored A4 resume preview"
           className="w-full min-w-0 lg:h-full lg:overflow-y-auto lg:pr-1 pb-6 flex flex-col gap-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
@@ -3734,7 +3726,7 @@ export function PrepReviewClient({
                     onChange={(e) => setInlineDraftText(e.target.value)}
                   />
                 )}
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     disabled={applyingInline}
@@ -3820,7 +3812,7 @@ export function PrepReviewClient({
           )}
 
           {previewMode === 'pdf' ? (
-            <div className="w-full">
+            <div className="w-full shrink-0">
               {pdfUrl ? (
                 <>
                   <iframe
@@ -3849,7 +3841,7 @@ export function PrepReviewClient({
               )}
             </div>
           ) : previewMode === 'raw' ? (
-            <pre className="w-full bg-[#181C1C] text-[#EEF1F0] rounded-md p-6 font-mono text-[11.5px] whitespace-pre-wrap shadow-paper">
+            <pre className="w-full shrink-0 bg-[#181C1C] text-[#EEF1F0] rounded-md p-6 font-mono text-[11.5px] whitespace-pre-wrap shadow-paper">
               {buildPlainAtsText(normalizedFinalResume) || 'No resume content available.'}
             </pre>
           ) : (
@@ -3877,7 +3869,7 @@ export function PrepReviewClient({
             />
           )}
 
-          <p className="text-[12px] text-[#3E4947]">
+          <p className="shrink-0 text-[12px] text-[#3E4947]">
             One page. Hover a card or highlighted line to trace changes both ways, or double-click any line on the sheet to rewrite it with AI.
           </p>
         </aside>
@@ -4091,7 +4083,7 @@ export function PrepReviewClient({
                 {inlineRewriteTarget.sectionPath === 'summary' &&
                   corePlan.summaryFacts.length > 0 && (
                     <div className="rounded-lg bg-[#E8F3F0]/45 border border-[#005C55]/25 p-2.5 flex flex-col gap-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#003733]">
                           Proven facts for {roleTitle} ({corePlan.summaryFacts.length})
                         </span>
