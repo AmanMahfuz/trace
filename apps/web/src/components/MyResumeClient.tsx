@@ -29,6 +29,11 @@ import {
   CertificationsEditor,
 } from './resume-builder/CertificationsExtraEditors';
 import { ResumeCopilotDrawer } from './resume-builder/ResumeCopilotDrawer';
+import {
+  reorderResumeForTrack,
+  reviewResumeWithoutJd,
+  ROLE_TRACKS,
+} from './resume-builder/resumeReview';
 import { PracticeFromResumeButton } from './PracticeFromResumeButton';
 
 interface ResumeRecord {
@@ -77,6 +82,8 @@ export function MyResumeClient({
   const [jdMissingCard, setJdMissingCard] = useState(false);
   const [checklistDismissed, setChecklistDismissed] = useState(false);
   const [truthExpanded, setTruthExpanded] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [appliedTrack, setAppliedTrack] = useState<string | null>(null);
 
   const isFirstRender = useRef(true);
   const saveTimerRef = useRef<number | null>(null);
@@ -241,6 +248,11 @@ export function MyResumeClient({
     const flags = checkResumeTruth(toMatchCoreResume(doc));
     return flags.filter((f) => f.severity === 'critical' || f.severity === 'warning');
   }, [doc]);
+  const reviewItems = useMemo(
+    () => reviewResumeWithoutJd(doc, pdfPageWarning),
+    [doc, pdfPageWarning]
+  );
+  const actionableReviewCount = reviewItems.filter((item) => item.severity !== 'tip').length;
   const isHidden = doc.meta.hiddenSections.includes(activeSection);
   const activeHeading =
     doc.meta.sectionTitles[activeSection]?.trim() || SECTION_DEFAULT_LABELS[activeSection];
@@ -432,6 +444,23 @@ export function MyResumeClient({
                 <span>Ask AI</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setReviewOpen((v) => !v)}
+              aria-expanded={reviewOpen}
+              className={`h-8 px-space-3 rounded-full border font-label text-label-sm font-semibold inline-flex items-center gap-1 transition-colors ${
+                reviewOpen
+                  ? 'border-primary bg-primary-container/50 text-primary'
+                  : 'border-outline bg-surface text-obsidian hover:bg-surface-hover'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                {actionableReviewCount === 0 ? 'task_alt' : 'checklist'}
+              </span>
+              <span>
+                {actionableReviewCount > 0 ? `Review (${actionableReviewCount})` : 'Review ✓'}
+              </span>
+            </button>
             <PracticeFromResumeButton
               resumes={[
                 {
@@ -522,6 +551,107 @@ export function MyResumeClient({
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-space-4 sm:px-space-6 py-space-5 grid grid-cols-1 lg:grid-cols-12 gap-space-5 items-start">
         {/* Left 50%: Active Section Editor */}
         <section className="lg:col-span-6 flex flex-col gap-space-4">
+          {reviewOpen && (
+            <div
+              role="region"
+              aria-label="Resume review without a job description"
+              className="rounded-lg border border-outline bg-surface px-space-4 py-space-3 flex flex-col gap-3 shadow-sm"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-[14px] font-semibold text-obsidian">
+                    Resume Review (No JD needed)
+                  </h2>
+                  <p className="text-[11.5px] text-muted">
+                    Deterministic checks across structure, bullets, dates, and truth flags.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close resume review"
+                  onClick={() => setReviewOpen(false)}
+                  className="text-muted hover:text-obsidian px-1 text-[16px] leading-none"
+                >
+                  ×
+                </button>
+              </div>
+
+              {reviewItems.length === 0 ? (
+                <p className="text-[12.5px] text-success font-medium">
+                  Looks crisp! No structural issues or truth warnings detected.
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-1.5">
+                  {reviewItems.map((item) => (
+                    <li
+                      key={item.id}
+                      className="rounded-md border border-outline bg-surface-subtle px-3 py-2 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[9.5px] font-semibold uppercase ${
+                              item.severity === 'high'
+                                ? 'bg-error-container text-on-error-container'
+                                : item.severity === 'medium'
+                                  ? 'bg-warning-container text-on-warning-container'
+                                  : 'bg-primary-container/60 text-primary'
+                            }`}
+                          >
+                            {item.severity === 'high'
+                              ? 'High'
+                              : item.severity === 'medium'
+                                ? 'Improve'
+                                : 'Tip'}
+                          </span>
+                          <span className="text-[12.5px] font-semibold text-obsidian">
+                            {item.title}
+                          </span>
+                        </div>
+                        <p className="text-[11.5px] text-on-surface-variant mt-0.5 leading-snug">
+                          {item.detail}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection(item.section)}
+                        className="shrink-0 text-[11.5px] font-semibold text-primary hover:underline whitespace-nowrap"
+                      >
+                        {item.ctaLabel} →
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="pt-2 border-t border-outline flex flex-col gap-1.5">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-muted font-semibold">
+                  Focus order for a track (fact-locked, no words changed)
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {ROLE_TRACKS.map((track) => (
+                    <button
+                      key={track.key}
+                      type="button"
+                      onClick={() => {
+                        commitDoc(reorderResumeForTrack(doc, track.key));
+                        setAppliedTrack(track.label);
+                      }}
+                      className="px-2.5 py-1 rounded-full border border-outline bg-surface hover:border-primary/50 hover:bg-primary-container/25 text-[11.5px] font-medium text-obsidian transition-colors"
+                    >
+                      {track.label}
+                    </button>
+                  ))}
+                </div>
+                {appliedTrack && (
+                  <p className="text-[11px] text-success">
+                    Reordered existing items for {appliedTrack}. Use Undo anytime.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           {jdMissingCard && !readiness.ready && (
             <div
               role="alert"

@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { AppShell } from '@/components/AppShell';
 import { AddJobModalButton } from '@/components/AddJobModalButton';
 import { DeleteEntityButton } from '@/components/DeleteEntityButton';
+import { DuplicateResumeButton } from '@/components/DuplicateResumeButton';
 import { SetMasterResumeButton } from '@/components/SetMasterResumeButton';
 import { computeApplicationCoverage, type SavedDiffCoverageInput } from '@/lib/schemas';
 
@@ -211,6 +212,7 @@ export default async function ResumesPage() {
                 >
                   Download PDF
                 </a>
+                <DuplicateResumeButton resumeId={baseResume.id} variant="button" />
                 {apps.length === 0 && (
                   <DeleteEntityButton
                     endpoint={`/api/resumes/${baseResume.id}`}
@@ -297,6 +299,7 @@ export default async function ResumesPage() {
                         >
                           PDF
                         </a>
+                        <DuplicateResumeButton resumeId={r.id} variant="link" />
                         {!isTailoredCopy && <SetMasterResumeButton resumeId={r.id} />}
                       </div>
                       <DeleteEntityButton

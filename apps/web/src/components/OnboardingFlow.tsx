@@ -219,7 +219,7 @@ export function OnboardingFlow({ userEmail }: { userEmail: string }) {
     }
   };
 
-  const handleSaveMaster = async () => {
+  const handleSaveMaster = async (destination: 'studio' | 'job' = 'studio') => {
     setError(null);
     setLoading(true);
     try {
@@ -284,7 +284,11 @@ export function OnboardingFlow({ userEmail }: { userEmail: string }) {
         setError(data.error || 'Could not save resume.');
         return;
       }
-      router.push(`/jobs/new?firstRun=1&resumeId=${encodeURIComponent(data.resumeId)}`);
+      if (destination === 'job') {
+        router.push(`/jobs/new?firstRun=1&resumeId=${encodeURIComponent(data.resumeId)}`);
+      } else {
+        router.push(`/resumes/${encodeURIComponent(data.resumeId)}`);
+      }
     } catch {
       setError('Network error while saving resume.');
     } finally {
@@ -1103,17 +1107,51 @@ export function OnboardingFlow({ userEmail }: { userEmail: string }) {
                 </div>
 
                 <div className="flex flex-col gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleSaveMaster}
-                    disabled={loading}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[14px] font-medium disabled:opacity-50 transition-colors"
-                  >
-                    <span>{loading ? 'Saving…' : 'Confirm & Save My Resume'}</span>
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                      arrow_forward
-                    </span>
-                  </button>
+                  {pendingJd ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveMaster('job')}
+                        disabled={loading}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[14px] font-medium disabled:opacity-50 transition-colors"
+                      >
+                        <span>{loading ? 'Saving…' : 'Save & Match This Job'}</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                          arrow_forward
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveMaster('studio')}
+                        disabled={loading}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-white text-[#181C1C] border border-[#BDC9C6] hover:bg-[#F1F4F3] text-[14px] font-medium disabled:opacity-50 transition-colors"
+                      >
+                        <span>Save &amp; Edit in Studio</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveMaster('studio')}
+                        disabled={loading}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#005C55] text-white hover:bg-[#0F766E] text-[14px] font-medium disabled:opacity-50 transition-colors"
+                      >
+                        <span>{loading ? 'Saving…' : 'Save & Edit in Studio'}</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                          arrow_forward
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveMaster('job')}
+                        disabled={loading}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-white text-[#181C1C] border border-[#BDC9C6] hover:bg-[#F1F4F3] text-[14px] font-medium disabled:opacity-50 transition-colors"
+                      >
+                        <span>Save &amp; Match to a Job</span>
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => setMode('upload')}
