@@ -2,5 +2,12 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
   "installCommand": "cd ../.. && npm ci",
-  "buildCommand": "cd ../.. && npm run build"
+  "buildCommand": "cd ../.. && npm run build",
+  "schedules": {
+    "db-health-check": {
+      "schedule": "0 9 */3 * *",
+      "path": "/api/health",
+      "requestMethod": "GET"
+    }
+  }
 }

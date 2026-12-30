@@ -62,6 +62,7 @@ If you use the background Supabase Edge Functions listed in `supabase/config.tom
    - `installCommand`: `cd ../.. && npm ci`
    - `buildCommand`: `cd ../.. && npm run build`
 4. `apps/web/next.config.ts` sets `outputFileTracingRoot` to the monorepo root and sends security headers (`X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy` allowing same-origin microphone for Voice Arena and Copilot).
+5. `apps/web/vercel.json` also registers a built-in `db-health-check` schedule (`0 9 */3 * *` → `GET /api/health`), which runs a lightweight read-only `HEAD` query against Supabase `profiles` every 3 days to verify DB reachability and avoid free-tier idle pauses.
 
 ### Environment Variables (Vercel → Settings → Environment Variables)
 
